@@ -5,7 +5,7 @@
 //! 这里手写了几条与 znpt_graphql `@filter` 语料同形的链，以及一段谓词源码。
 //! 真实接入时，`segs` 与 `SegType` 来自 js2rust 自己的类型推断（JSDoc → struct）。
 
-use js2rust_predicate::chain::{self, Base, Chain, IndexTy, SegType, Segment, Step};
+use js2rust_predicate::chain::{self, Chain, IndexTy, SegType, Segment, Step};
 use js2rust_predicate::nulls::{self, NullMode};
 
 fn main() {
@@ -134,13 +134,8 @@ fn render_steps(steps: &[Step<'_>], returns_option: bool) -> String {
     )
 }
 
-/// 演示 base 枚举的存在意义：`item` / `params` 之外还有局部绑定。
+/// 演示局部绑定基座：`const row = item.a; row.b` 这类链的修复建议会写 `row.a?.b`。
 #[allow(dead_code)]
 fn local_chain<'a>(segs: &'a [Segment<'a>]) -> Chain<'a> {
-    Chain {
-        base: Base::Local,
-        base_ty: SegType::Present,
-        base_nullable: false,
-        segs,
-    }
+    Chain::local("row", false, segs)
 }

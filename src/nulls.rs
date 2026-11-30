@@ -8,6 +8,9 @@
 //! 本模块用 crate 内的词法器扫描源码（不会把字符串字面量里的 `=== null` 误判），
 //! 给出带字节偏移的判别清单；是否阻断由调用方按配置决定：
 //!
+//! 已知边界：`${...}` 模板片段里的比较看不到（词法器把模板整体当一个记号）；
+//! 谓词语料里没有这种写法，js2rust 若遇到请先在上游把模板常量折叠掉。
+//!
 //! ```text
 //! scan(src)  ->  Vec<NullCompare>          // 纯事实，位置 + 形态
 //! check(src, NullMode::Merge) -> Vec<Diagnostic>   // 合并模式下严格判别即 E_NULL_STRICT
@@ -16,6 +19,9 @@
 use crate::chain::{Code, Diagnostic};
 use crate::error::Error;
 use crate::lexer::{Lexer, Op, Tok};
+
+/// `typeof` 之后最多看这么多记号（够容纳 `item.a.b.c.d` 这类深链）。
+const MAX_TYPEOF_LOOKAHEAD: usize = 16;
 
 /// 空值判别的形态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,8 +95,8 @@ pub enum NullMode {
 
 /// 扫描源码里所有的空值判别。
 ///
-/// 遇到词法器不认的语法（正则字面量等）会直接返回错误——这类源码本来也进不了
-/// 定型模式。
+/// 输入应当是**谓词表达式**（契约内语法）。整段 JS 会因正则、模板插值等直接返回
+/// 错误——这类源码本来也进不了定型模式，调用方应在传入前筛掉。
 pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
     let tokens = Lexer::new(src).tokenize()?;
     let mut out: Vec<NullCompare> = Vec::new();
@@ -162,22 +168,33 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
             }
             // `typeof x === "undefined"`：往后找同层级的 `=== "undefined"`
             Tok::Ident("typeof") => {
-                for k in 1..=5 {
-                    let Some(Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3)) =
-                        tokens.get(i + k).map(|t| &t.tok)
-                    else {
-                        continue;
+                // 往后找本表达式内第一个 `===` / `!==`，遇到边界就收手——
+                // 固定窗口在长成员链上会漏判，也会跨过逗号误判隔壁表达式
+                for k in 1..=MAX_TYPEOF_LOOKAHEAD {
+                    let Some(t) = tokens.get(i + k) else {
+                        break;
                     };
-                    let is_undefined = matches!(
-                        tokens.get(i + k + 1).map(|t| &t.tok),
-                        Some(Tok::Str(s)) if s.as_ref() == "undefined"
-                    );
-                    if is_undefined {
-                        if let Some(op) = tokens.get(i + k) {
-                            record(&mut out, op.offset, NullForm::TypeofUndefined);
+                    match t.tok {
+                        Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3) => {
+                            let is_undefined = matches!(
+                                tokens.get(i + k + 1).map(|t| &t.tok),
+                                Some(Tok::Str(s)) if s.as_ref() == "undefined"
+                            );
+                            if is_undefined {
+                                record(&mut out, t.offset, NullForm::TypeofUndefined);
+                            }
+                            break;
                         }
+                        Tok::Comma
+                        | Tok::Semi
+                        | Tok::RParen
+                        | Tok::RBrace
+                        | Tok::LBrace
+                        | Tok::Eof => {
+                            break;
+                        }
+                        _ => {}
                     }
-                    break;
                 }
             }
             _ => {}
@@ -274,6 +291,19 @@ mod tests {
         assert!(diags[0].offset().is_some());
 
         assert!(check(src, NullMode::Distinct).unwrap().is_empty());
+    }
+
+    #[test]
+    fn typeof_detection_survives_long_member_chains() {
+        // 6 个记号之后才出现 `===`，固定窗口会漏
+        let src = "typeof item.myself.code === 'undefined'";
+        let found = scan(src).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].form(), NullForm::TypeofUndefined);
+
+        // 逗号是边界，不能跨到隔壁表达式
+        let src = "typeof item.a, b === 'undefined'";
+        assert!(scan(src).unwrap().is_empty());
     }
 
     #[test]

@@ -182,6 +182,9 @@ assert!(plan.returns_option());
 assert!(!plan.has_errors());
 ```
 
+`check_method(name)` 直接给 `E_CHAIN_HAS_CALL`；`Chain::local("row", …)` 让局部绑定的诊断显示真实变量名。
+命名键含类型与可选标记——只有「生成签名一致」的链才共享函数名。
+
 诊断码与文档逐条对应：`E_NONOPT_ON_OPTIONAL`（可空容器没写 `?.`，附"改成什么"的建议）、
 `E_DYN_KEY_ON_STRUCT`（变量键打在定型 struct）、`E_MAP_VALUE_MIXED`、
 `W_REDUNDANT_CHAIN`（非空容器多写 `?.`）、`E_NAME_UNRESOLVED`（消歧到 `__6` 仍冲突）。

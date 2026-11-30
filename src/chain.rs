@@ -40,25 +40,27 @@
 //! plan(&chain).diagnostics[0].code_str() == "E_NONOPT_ON_OPTIONAL"
 //! ```
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// 链的基座。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Base {
+pub enum Base<'s> {
     /// `item`（当前行数据）
     Item,
     /// `params`
     Params,
-    /// 局部绑定（`const`/`let`/`var` 的变量，或 `.some` 的回调参数）
-    Local,
+    /// 局部绑定（`const`/`let`/`var` 的变量，或 `.some` 的回调参数），带上变量名，
+    /// 诊断与 `/// js:` 注释里就能显示 `x.b` 而不是占位符
+    Local(&'s str),
 }
 
-impl Base {
-    fn name(self) -> &'static str {
+impl<'s> Base<'s> {
+    fn name(self) -> &'s str {
         match self {
             Base::Item => "item",
             Base::Params => "params",
-            Base::Local => "local",
+            Base::Local(name) => name,
         }
     }
 }
@@ -161,7 +163,7 @@ impl<'s> Segment<'s> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chain<'s> {
     /// 基座
-    pub base: Base,
+    pub base: Base<'s>,
     /// 基座本身的类型（`params` 声明为可选时是 `Optional`）
     pub base_ty: SegType<'s>,
     /// 基座是否可空（等价于 `base_ty.is_nullable()`，单独给出是因为 `item` 恒为对象）
@@ -177,6 +179,20 @@ impl<'s> Chain<'s> {
             base: Base::Item,
             base_ty: SegType::Present,
             base_nullable: false,
+            segs,
+        }
+    }
+
+    /// 以局部绑定为基座（`const`/`let` 变量或 `.some` 的形参）。
+    pub fn local(name: &'s str, nullable: bool, segs: &'s [Segment<'s>]) -> Self {
+        Self {
+            base: Base::Local(name),
+            base_ty: if nullable {
+                SegType::Optional
+            } else {
+                SegType::Present
+            },
+            base_nullable: nullable,
             segs,
         }
     }
@@ -342,11 +358,13 @@ impl fmt::Display for Diagnostic {
 /// 记账即可（见 `examples/chain_check.rs`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step<'s> {
-    /// 非空字段：`self.name`
+    /// 非空字段：`self.name`；容器是 `Map` 时退化成字符串键取键（`m.get("name")`），
+    /// 因为 `["name"]` 这种静态键在建模时已折叠成同一形态
     Field(&'s str),
     /// 可空字段：`self.name.as_ref()`，取到 `Option<&T>`
     OptField(&'s str),
-    /// 常量下标：`self.arr.get(k)`，取到 `Option<&T>`
+    /// 常量下标：`self.arr.get(k)`，取到 `Option<&T>`；
+    /// 容器是 `Map` 时按十进制字符串取键（`m["0"]`），由 codegen 按自身类型表决定
     Index(usize),
     /// 变量下标：`self.arr.get(idx)`，取到 `Option<&T>`
     VarIndex(IndexTy),
@@ -413,11 +431,13 @@ impl<'s> ChainPlan<'s> {
 /// - 非空段写了 `?.`：放行 + 告警（1.5）；
 /// - 负下标 / 非整数常量下标：折成常量 `undefined`（4.1）；
 /// - 变量键打在定型 struct 上：错误；打在 `Map` 上：放行（4.3）；
-/// - `Map` 元素类型混合：错误（4.3）。
+/// - `Map` 元素类型混合：错误（4.3）；
+/// - 空链（只有基座）：`returns_option` 取基座可空性。
 pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
     let mut steps = Vec::with_capacity(chain.segs.len());
     let mut diagnostics = Vec::new();
-    let mut returns_option = false;
+    // 空链就是基座本身：基座可空时它同样是 Option
+    let mut returns_option = chain.segs.is_empty() && chain.base_ty.is_nullable();
     let mut constant_undefined = false;
 
     for (i, seg) in chain.segs.iter().enumerate() {
@@ -576,9 +596,12 @@ impl GeneratedName {
 /// 2. 按"段序列"排序后依次发放，排前面的保留基本名；
 /// 3. 后到者追加 `__2`、`__3`…，最多到 `__6`，仍冲突则报 `E_NAME_UNRESOLVED`；
 /// 4. 命中保留字/派生方法名时先加 `_v` 后缀；
-/// 5. 完全相同的链（含可选标记）共享同一个名字。
+/// 5. 段序列、可选标记与类型都相同（生成签名一致）的链共享同一个名字。
 ///
 /// 输出顺序与输入一致，可安全用于生成 `accessors/<biz>.rs`。
+///
+/// 调用粒度是**一个 owner 类型一批**：不同 struct 上的同名 accessor 落在不同
+/// `impl` 块里，彼此不冲突；把多个类型混在一批会把本可复用的名字消歧成 `__2`。
 pub fn assign_names(chains: &[Chain<'_>]) -> Result<Vec<GeneratedName>, Diagnostic> {
     let mut order: Vec<(String, usize)> = chains
         .iter()
@@ -589,7 +612,7 @@ pub fn assign_names(chains: &[Chain<'_>]) -> Result<Vec<GeneratedName>, Diagnost
 
     let mut names: Vec<String> = vec![String::new(); chains.len()];
     let mut paths: Vec<String> = vec![String::new(); chains.len()];
-    let mut used: Vec<String> = Vec::new();
+    let mut used: BTreeSet<String> = BTreeSet::new();
 
     let mut start = 0usize;
     while start < order.len() {
@@ -605,7 +628,7 @@ pub fn assign_names(chains: &[Chain<'_>]) -> Result<Vec<GeneratedName>, Diagnost
             &used,
         )?;
         let path = render_path(&chains[idx]);
-        used.push(name.clone());
+        used.insert(name.clone());
         for &(_, i) in &order[start..end] {
             names[i] = name.clone();
             paths[i] = path.clone();
@@ -620,16 +643,27 @@ pub fn assign_names(chains: &[Chain<'_>]) -> Result<Vec<GeneratedName>, Diagnost
         .collect())
 }
 
-/// 去重键：基座 + 每段的形态与可选标记。
+/// 去重键：基座 + 基座可空性 + 每段的形态、可选标记与类型。
+///
+/// 类型必须进键：`item.a.b` 在 `b: Option<T>` 与 `b: T` 下生成出来的函数
+/// 返回类型不同（`Option<&T>` vs `&T`），不能共用一个名字。
 fn chain_key(chain: &Chain<'_>) -> String {
     let mut out = String::from(chain.base.name());
+    out.push(':');
+    out.push_str(if chain.base_ty.is_nullable() || chain.base_nullable {
+        "opt"
+    } else {
+        "req"
+    });
     for seg in chain.segs {
         out.push('|');
         if seg.optional {
             out.push('?');
         }
+        push_type_key(&mut out, seg.ty);
         match seg.kind {
             SegKind::Field(name) => {
+                out.push('.');
                 out.push_str(name);
             }
             SegKind::ConstIndex(k) => {
@@ -647,17 +681,31 @@ fn chain_key(chain: &Chain<'_>) -> String {
     out
 }
 
-fn fresh_name(chain: &Chain<'_>, used: &[String]) -> Result<String, Diagnostic> {
+/// 类型的紧凑表示（写进去重键）：`r` / `o` / `u` / `m(T)`。
+fn push_type_key(out: &mut String, ty: SegType<'_>) {
+    match ty {
+        SegType::Present => out.push('r'),
+        SegType::Optional => out.push('o'),
+        SegType::Unknown => out.push('u'),
+        SegType::Map(value) => {
+            out.push_str("m(");
+            out.push_str(value);
+            out.push(')');
+        }
+    }
+}
+
+fn fresh_name(chain: &Chain<'_>, used: &BTreeSet<String>) -> Result<String, Diagnostic> {
     let mut base = base_name(chain);
     if reserved(&base) {
         base.push_str("_v");
     }
-    if !used.iter().any(|u| u == &base) {
+    if !used.contains(&base) {
         return Ok(base);
     }
     for n in 2..=6u32 {
         let candidate = format!("{base}__{n}");
-        if !used.iter().any(|u| u == &candidate) {
+        if !used.contains(&candidate) {
             return Ok(candidate);
         }
     }
@@ -794,6 +842,21 @@ pub enum WhitelistedMethod {
     EndsWith,
     /// `.length`（属性，不是调用；这里统一按白名单入口判定）
     Length,
+}
+
+/// 判定方法调用，不在白名单时直接给出 [`Code::ChainHasCall`] 诊断。
+///
+/// codegen 侧通常只需要 `if let Ok(m) = check_method(name) { ... } else { 报错 }`。
+pub fn check_method(name: &str) -> Result<WhitelistedMethod, Diagnostic> {
+    whitelisted_method(name).ok_or_else(|| {
+        Diagnostic::new(
+            Code::ChainHasCall,
+            format!("方法 `{name}` 不在白名单内，链上只允许纯读取方法"),
+        )
+        .with_suggestion(
+            "改用白名单方法（includes/indexOf/some/startsWith/endsWith），或把这部分移到业务层",
+        )
+    })
 }
 
 /// 判定一个方法名是否在白名单内。
@@ -1105,6 +1168,75 @@ mod tests {
         let names = assign_names(&[Chain::item(&segs)]).unwrap();
         assert_eq!(names[0].fn_name(), "at");
         assert_eq!(names[0].js_path(), "item[i]");
+    }
+
+    #[test]
+    fn nullability_is_part_of_the_name_key() {
+        // `b` 可空与不可空生成的返回类型不同，不能共用一个名字
+        let opt = [
+            seg("a", SegType::Present, false),
+            seg("b", SegType::Optional, false),
+        ];
+        let req = [
+            seg("a", SegType::Present, false),
+            seg("b", SegType::Present, false),
+        ];
+        let names = assign_names(&[Chain::item(&opt), Chain::item(&req)]).unwrap();
+        assert_ne!(names[0].fn_name(), names[1].fn_name());
+
+        // 段名、可选标记、类型都相同才算同一条链
+        let dup = [
+            seg("a", SegType::Present, false),
+            seg("b", SegType::Optional, false),
+        ];
+        let names = assign_names(&[Chain::item(&opt), Chain::item(&dup)]).unwrap();
+        assert_eq!(names[0].fn_name(), names[1].fn_name());
+    }
+
+    #[test]
+    fn mixed_bases_never_share_a_name() {
+        let segs = [seg("a", SegType::Present, false)];
+        let chains = [
+            Chain::item(&segs),
+            Chain::params(true, &segs),
+            Chain::local("x", false, &segs),
+        ];
+        let names = assign_names(&chains).unwrap();
+        assert_ne!(names[0].fn_name(), names[1].fn_name());
+        assert_ne!(names[1].fn_name(), names[2].fn_name());
+        assert_eq!(names[2].js_path(), "x.a");
+    }
+
+    #[test]
+    fn empty_chain_follows_base_nullability() {
+        let empty: &[Segment<'_>] = &[];
+        assert!(!plan(&Chain::item(empty)).returns_option());
+        assert!(plan(&Chain::params(true, empty)).returns_option());
+        assert!(plan(&Chain::local("x", true, empty)).returns_option());
+    }
+
+    #[test]
+    fn method_check_returns_a_diagnostic() {
+        assert_eq!(check_method("includes"), Ok(WhitelistedMethod::Includes));
+        let err = check_method("toUpperCase").unwrap_err();
+        assert_eq!(err.code(), Code::ChainHasCall);
+        assert_eq!(err.code_str(), "E_CHAIN_HAS_CALL");
+        assert!(err.suggestion().is_some());
+    }
+
+    #[test]
+    fn local_base_renders_its_variable_name() {
+        let segs = [
+            seg("a", SegType::Optional, false),
+            seg("b", SegType::Present, false),
+        ];
+        let chain = Chain::local("row", false, &segs);
+        assert_eq!(render_path(&chain), "row.a.b");
+        assert_eq!(
+            plan(&chain).diagnostics()[0].suggestion(),
+            Some("改为 row.a?.b")
+        );
+        assert_eq!(assign_names(&[chain]).unwrap()[0].fn_name(), "a_b");
     }
 
     #[test]

@@ -46,8 +46,19 @@
   `?` 由下一步按 `Step::is_option()` 记账。
 - `nulls` 模块：词法器级空值判别扫描（`=== null`/`=== undefined`/`typeof … === "undefined"`/`void 0`），
   合并模型下报 `E_NULL_STRICT`；字符串字面量与注释不会误判。
-- 测试：`tests/chain_api.rs` 8 条（外部视角）+ `chain`/`nulls` 模块内 19 条，
-  总数 36 → 87；`examples/chain_check.rs` 演示 codegen 侧的完整调用链。
+- 测试：`tests/chain_api.rs` 8 条（外部视角）+ `chain`/`nulls` 模块内 25 条，
+  总数 36 → 93；`examples/chain_check.rs` 演示 codegen 侧的完整调用链。
+
+### Fixed（第三轮评审，检查 API 自身）
+
+- **命名键补齐类型**：`assign_names` 原先把 `item.a.b` 在 `b: Option<T>` 与 `b: T` 下判成同一条链，
+  会生成同名但返回类型不同的 accessor（直接编译失败）。键改为「基座 + 基座可空性 + 每段形态/可选标记/类型」。
+- **`Base::Local` 带变量名**：诊断与 `/// js:` 注释从占位符 `local.b` 变成 `row.b`，整改建议可直接照抄。
+- **`typeof … === "undefined"` 的扫描改为边界感知**：原先固定回看 5 个记号，`typeof item.myself.code === "undefined"`
+  直接漏判，且会跨过逗号误判隔壁表达式；现在按本表达式内的第一个 `===`/`!==` 判，遇 `,` `;` `)` `}` 收手。
+- **空链的 Option 性**：`plan(&Chain{segs: []})` 原先恒 `returns_option == false`，与「基座可空」矛盾，已改为取基座可空性。
+- 新增 `chain::check_method`：非白名单方法直接给出 `E_CHAIN_HAS_CALL` 诊断，省掉调用方手拼。
+- `used` 名单由 `Vec` 线性扫描改 `BTreeSet`，长链集下命名分配从 O(n²) 降到 O(n log n)。
 
 ### Fixed（第二轮代码审计）
 
