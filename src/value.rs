@@ -70,7 +70,6 @@ pub trait Data<'a>: Copy {
 
 /// 求值期的值：数据借用、字面量、或中间结果。
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub(crate) enum Val<'a, D: Data<'a>> {
     /// `undefined`（键缺失）
     Undefined,
@@ -90,22 +89,6 @@ pub(crate) enum Val<'a, D: Data<'a>> {
     ///
     /// 没有对应的数据游标，所有属性读取都得到 `undefined`，与空对象一致。
     EmptyObj,
-}
-
-impl<'a, D: Data<'a>> Val<'a, D> {
-    // 求值器（M4）落地前暂无调用点
-    #[allow(dead_code)]
-    pub(crate) fn kind(&self) -> Option<Kind> {
-        Some(match self {
-            Val::Undefined => return None,
-            Val::Null => Kind::Null,
-            Val::Bool(_) => Kind::Bool,
-            Val::Num(_) => Kind::Number,
-            Val::Str(_) => Kind::String,
-            Val::Arr(_) => Kind::Array,
-            Val::Obj(_) | Val::EmptyObj => Kind::Object,
-        })
-    }
 }
 
 impl<'a, D: Data<'a>> std::fmt::Debug for Val<'a, D> {

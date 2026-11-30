@@ -124,18 +124,6 @@ impl ConstSet {
         ConstSet::NumSorted(items.into_boxed_slice())
     }
 
-    /// 元素个数。
-    #[allow(dead_code)]
-    pub(crate) fn len(&self) -> usize {
-        match self {
-            ConstSet::StrSorted(a) => a.len(),
-            ConstSet::StrHash(a) => a.len(),
-            ConstSet::IntSorted(a) => a.len(),
-            ConstSet::IntHash(a) => a.len(),
-            ConstSet::NumSorted(a) => a.len(),
-        }
-    }
-
     /// 是否包含。语义等价于数组的 `.includes`：按严格相等（类型敏感）比较。
     pub(crate) fn contains(&self, probe: Probe<'_>) -> bool {
         match (self, probe) {

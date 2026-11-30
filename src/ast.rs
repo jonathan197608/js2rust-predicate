@@ -1,7 +1,5 @@
 //! 语法树。只在编译期存在，求值不触碰它。
 
-#![allow(dead_code)]
-
 /// 编译产物：若干 `const/let/var` 绑定 + 末条表达式。
 pub(crate) struct Program {
     /// 绑定列表，写进各自的槽位。

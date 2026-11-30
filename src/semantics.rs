@@ -4,8 +4,6 @@
 //!
 //! 注：求值器（M4）落地前这些函数暂时没有调用点，允许本模块存在 dead_code。
 
-#![allow(dead_code)]
-
 use core::cmp::Ordering;
 
 use crate::value::{Data, Val};

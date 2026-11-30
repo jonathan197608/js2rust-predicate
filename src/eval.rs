@@ -3,8 +3,6 @@
 //! 约束：所有字符串都借用自数据或编译产物（`'a` 同时覆盖两者），
 //! 唯一可能分配的是 `Num` 参与字符串方法时的格式化（语料里不存在）。
 
-#![allow(dead_code)]
-
 use std::borrow::Cow;
 use std::marker::PhantomData;
 
@@ -32,6 +30,8 @@ impl Program {
     ///
     /// 返回 `Err` 时是否 fail-closed 由调用方决定。
     pub fn eval<'a, D: Data<'a>>(&'a self, row: D, params: Option<D>) -> Result<bool, Error> {
+        // 编译期已知槽位数；固定数组必须容得下，否则是解析器/编译器漂移
+        debug_assert!(usize::from(self.slots) <= MAX_SLOTS, "槽位数超出上限");
         let mut slots: [Option<Val<'a, D>>; MAX_SLOTS] = [None; MAX_SLOTS];
         let cx = Cx {
             row,

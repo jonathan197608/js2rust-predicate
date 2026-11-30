@@ -2,8 +2,6 @@
 //!
 //! 契约外的语法在这里就回 `Unsupported`（带偏移），不会留到求值期才发现。
 
-#![allow(dead_code)]
-
 use crate::ast::{BinOp, Binding, Expr, Global, Method, Program};
 use crate::error::{Error, ErrorKind};
 use crate::lexer::{Lexer, Op, Seg, Tok, Token};

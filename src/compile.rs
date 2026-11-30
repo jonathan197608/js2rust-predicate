@@ -9,8 +9,6 @@
 //!
 //! 编译失败的表达式不会进 `Program`，因此求值路径可以假设结构合法。
 
-#![allow(dead_code)]
-
 use crate::ast::{BinOp, Binding, Expr, Global, Method, Program as Ast};
 use crate::error::{Error, ErrorKind};
 use crate::parser;
@@ -40,16 +38,6 @@ pub(crate) enum PathBase {
     Params,
     /// 槽位
     Local(u16),
-}
-
-impl PathBase {
-    fn to_node(self) -> Node {
-        match self {
-            PathBase::Item => Node::Item,
-            PathBase::Params => Node::Params,
-            PathBase::Local(i) => Node::Local(i),
-        }
-    }
 }
 
 /// 路径上的一段。

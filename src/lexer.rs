@@ -3,8 +3,6 @@
 //! 只认契约内的记号；遇到正则、`@`、单 `&`/`|` 等直接回 `Unsupported`，
 //! 让错误在编译期暴露而不是留到求值期。
 
-#![allow(dead_code)]
-
 use std::borrow::Cow;
 
 use crate::error::{Error, ErrorKind};
@@ -59,7 +57,6 @@ pub(crate) enum Tok<'a> {
     OptDot,
     Arrow,
     Bang,
-    Question,
     Op(Op),
     Eof,
 }

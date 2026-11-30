@@ -36,6 +36,13 @@
 - `M4` 适配示例 `examples/serde_json_adapter.rs`：两种数据源收敛为 `enum AnyVal` + 协变 impl，可直接照搬到调用方。
 - 测试：28 条（语义层 12 + 集成 16），含可选链短路、缺失键、`!= null`、UTF-16 长度、类型敏感相等。
 
+### Changed
+
+- 移除源码里 8 处 `dead_code` 豁免（6 个 crate 级 `#![allow(dead_code)]` + 2 个条目级），
+  改为让编译器真正守门；顺带删掉 4 个从未被调用的内部项（`Tok::Question`、
+  `PathBase::to_node`、`Val::kind`、`ConstSet::len`）。`Program.slots` 改为在
+  `eval` 里 `debug_assert!` 校验上限，把"字段没人读"变成"字段守一条约束"。
+
 ### Fixed（M5 审计发现，均为对齐生产语义）
 
 - **`params` 缺省是空对象，不是 `undefined`**：生产端先 `JSON.parse("{}")`，
