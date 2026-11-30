@@ -1,0 +1,50 @@
+//! M5 审计闭环：业务语料提取 / 派生行生成 / 与 rquickjs 对拍。
+//!
+//! 三个子命令：
+//!
+//! ```text
+//! cargo run -p audit --release -- extract --repo <znpt 仓库> --out audit/corpus
+//! cargo run -p audit --release -- compare --repo <znpt 仓库>
+//! ```
+//!
+//! 语料与报告都不入库（`audit/corpus/`、`audit/reports/` 已 gitignore）。
+
+mod adapt;
+mod compare;
+mod extract;
+mod legacy;
+mod rows;
+
+use std::path::PathBuf;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().map(String::as_str).unwrap_or("compare");
+    let repo = arg_value(&args, "--repo")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/Users/jonathan/rust/znpt_graphql"));
+    let out = arg_value(&args, "--out").unwrap_or_else(|| "audit/corpus".into());
+
+    match cmd {
+        "extract" => {
+            let entries = extract::scan(&repo);
+            extract::dump(&entries, PathBuf::from(&out).as_path());
+            println!("提取完成：{} 条，写入 {}", entries.len(), out);
+        }
+        "compare" => {
+            let r = compare::run(&repo);
+            std::process::exit(r);
+        }
+        other => {
+            eprintln!("未知子命令：{other}（可用：extract / compare）");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn arg_value(args: &[String], key: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == key)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+}

@@ -6,4 +6,6 @@ publish = false
 
 [dependencies]
 js2rust-predicate = { path = ".." }
-# M5 阶段再引入 rquickjs / async-graphql / serde_json
+# 只做审计，不发布、不进主包
+rquickjs = "0.6.2"   # 与生产 pin 一致
+serde_json = "1"

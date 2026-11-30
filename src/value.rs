@@ -86,6 +86,10 @@ pub(crate) enum Val<'a, D: Data<'a>> {
     Arr(D),
     /// 对象游标
     Obj(D),
+    /// 空对象（`params` 缺省时的占位：生产端是 `JSON.parse("{}")`）
+    ///
+    /// 没有对应的数据游标，所有属性读取都得到 `undefined`，与空对象一致。
+    EmptyObj,
 }
 
 impl<'a, D: Data<'a>> Val<'a, D> {
@@ -99,7 +103,7 @@ impl<'a, D: Data<'a>> Val<'a, D> {
             Val::Num(_) => Kind::Number,
             Val::Str(_) => Kind::String,
             Val::Arr(_) => Kind::Array,
-            Val::Obj(_) => Kind::Object,
+            Val::Obj(_) | Val::EmptyObj => Kind::Object,
         })
     }
 }
@@ -114,6 +118,7 @@ impl<'a, D: Data<'a>> std::fmt::Debug for Val<'a, D> {
             Val::Str(s) => write!(f, "{s:?}"),
             Val::Arr(_) => f.write_str("[array]"),
             Val::Obj(_) => f.write_str("{object}"),
+            Val::EmptyObj => f.write_str("{}"),
         }
     }
 }

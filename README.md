@@ -109,7 +109,8 @@ impl<'a, 'x: 'a> Data<'a> for AnyVal<'x> { /* ... */ }
 | `undefined !== 0` | `true`（类型不同） |
 | `undefined === undefined` | `true` |
 | `null == undefined` | `true`；`null === undefined` 为 `false` |
-| truthiness | `false`/`0`/`-0`/`""`/`null`/`undefined`/`NaN` → false；数组（含空数组）、对象 → true |
+| 表达式结果 | **必须是布尔**；完成值是 `undefined`/数字/字符串等时报 `ErrorKind::Runtime`（与生产端 rquickjs 的 `eval::<bool>` 严格转换一致，**不做 truthiness 兜底**） |
+| `params` 缺省 | 等价于 `{}`（空对象），不是 `undefined`——生产端是 `JSON.parse("{}")` |
 | `===` | 先比类型，类型不同直接 false；数字按 f64（>2^53 有精度失真） |
 | `==` / `!=` | 仅覆盖原始类型：`null`/`undefined` 互等、数字↔字符串、布尔→数字 |
 | 数组/对象参与 `==` 或 `===` | 恒为 false（游标无法表达引用身份） |
@@ -157,8 +158,19 @@ dev-dependencies 只有 `serde_json`，只为适配示例服务，不进运行�
 ## 审计
 
 对外发布前要求：本地业务语料（**不入库**）全量零差异。语料与 harness 放在
-`audit/`（`publish = false`，`audit/corpus/` 已 gitignore），比对的是"值 + 错误类别"双对齐，
-而不是只比值。仓库内只提交脱敏后的通用 fixture。
+`audit/`（`publish = false`，`audit/corpus/`、`audit/reports/` 已 gitignore），
+比对的是"值 + 错误类别"双对齐，而不是只比值。
+
+```bash
+cargo run -p audit --release -- extract --repo <znpt 仓库> --out audit/corpus
+cargo run -p audit --release -- compare --repo <znpt 仓库>
+```
+
+`compare` 用 **rquickjs 0.6.2**（生产 pin 的版本）复刻 `directive.rs` 的拼接与逐行
+`eval::<bool>`，对同一批派生行（字段值域扫描 + 字段对组合）逐行比结果。
+
+当前结果：语料 124 条 → 可编译 107、不可编译 17（全是待静态化的动态站点）；
+对拍 30 808 组 → **零差异**。
 
 ## 路线图
 

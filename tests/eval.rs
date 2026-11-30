@@ -169,8 +169,10 @@ fn params_chain() {
 fn optional_params() {
     let p = compile("params?.codes?.includes(item.code)").unwrap();
     let row_b = [("code", Json::Str("B"))];
-    // params 缺省 + 可选链 → false，不报错
-    assert!(!p.eval(obj(&row_b), None).unwrap());
+    // params 缺省时整个链短路成 undefined；生产的 `eval::<bool>` 对 undefined 抛转换错误，
+    // 所以这里也必须是错误（不是 false）
+    let err = p.eval(obj(&row_b), None).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Runtime);
 }
 
 #[test]
@@ -208,7 +210,9 @@ fn length_and_some() {
     assert!(!p.eval(obj(&kv0), None).unwrap());
 
     let none: [(&str, Json<'_>); 0] = [];
-    assert!(!p.eval(obj(&none), None).unwrap());
+    // 同上：`undefined?.some(...)` → undefined → 生产端抛转换错误
+    let err = p.eval(obj(&none), None).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Runtime);
 }
 
 #[test]
@@ -383,4 +387,24 @@ fn large_literal_array_uses_hash_tier() {
 fn mixed_literal_array_is_rejected() {
     let err = compile("[\"a\",1].includes(item.code)").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Unsupported);
+}
+
+#[test]
+fn non_bool_result_errors() {
+    // 生产端 `eval::<bool>` 对非布尔完成值抛转换错误，这里必须一致
+    let p = compile("item.a").unwrap();
+    let num = [("a", Json::Num(5.0))];
+    let err = p.eval(obj(&num), None).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Runtime);
+
+    let yes = [("a", Json::Bool(true))];
+    assert!(p.eval(obj(&yes), None).unwrap());
+}
+
+#[test]
+fn params_default_is_empty_object() {
+    // 生产端 params 缺省是 JSON.parse("{}")，即空对象；缺键读出来是 undefined
+    let p = compile("params?.codes === undefined").unwrap();
+    let row: [(&str, Json<'_>); 0] = [];
+    assert!(p.eval(obj(&row), None).unwrap());
 }

@@ -50,7 +50,15 @@ impl Program {
             }
         }
         let out = eval_node(&self.result, &cx, &mut slots)?;
-        Ok(semantics::truthy(&out))
+        // 与生产端对齐：rquickjs 把完成值按 `bool` 严格转换，非布尔值是**错误**而非
+        // truthiness（`undefined?.includes(x)`、裸 `parseInt(...)` 都属此类）。
+        match out {
+            Val::Bool(b) => Ok(b),
+            other => Err(runtime(&format!(
+                "filter 表达式结果不是布尔（完成值 {:?}，生产端会抛转换错误）",
+                other
+            ))),
+        }
     }
 }
 
@@ -88,6 +96,7 @@ fn to_js_string<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<Cow<'a, str>> {
         Val::Null => Some(Cow::Borrowed("null")),
         Val::Undefined => Some(Cow::Borrowed("undefined")),
         Val::Arr(_) | Val::Obj(_) => None,
+        Val::EmptyObj => None,
     }
 }
 
@@ -99,9 +108,10 @@ fn eval_node<'a, D: Data<'a>>(
     match n {
         Node::Const(c) => Ok(const_to_val(c)),
         Node::Item => Ok(val_of(cx.row)),
+        // `params` 缺省时生产端是 `JSON.parse("{}")`，即空对象；不是 undefined
         Node::Params => Ok(match cx.params {
             Some(p) => val_of(p),
-            None => Val::Undefined,
+            None => Val::EmptyObj,
         }),
         Node::Local(i) => slots[*i as usize].ok_or_else(|| runtime("槽位未初始化")),
         Node::Path { base, segs } => resolve(*base, segs, cx, slots),
@@ -179,13 +189,8 @@ fn eval_node<'a, D: Data<'a>>(
             let n = match v {
                 Val::Str(s) => semantics::parse_int(s),
                 Val::Num(n) => n.trunc(),
-                Val::Bool(b) => {
-                    if b {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                }
+                // JS `parseInt(true)` 先转字符串 "true" 再取数字前缀，得到 NaN
+                Val::Bool(_) => f64::NAN,
                 _ => f64::NAN,
             };
             Ok(Val::Num(n))
@@ -251,7 +256,7 @@ fn resolve<'a, D: Data<'a>>(
         PathBase::Item => val_of(cx.row),
         PathBase::Params => match cx.params {
             Some(p) => val_of(p),
-            None => Val::Undefined,
+            None => Val::EmptyObj,
         },
         PathBase::Local(i) => slots[i as usize].ok_or_else(|| runtime("槽位未初始化"))?,
     };
@@ -268,7 +273,8 @@ fn resolve<'a, D: Data<'a>>(
         }
         v = match v {
             Val::Obj(d) => d.get(&seg.name).map_or(Val::Undefined, val_of),
-            Val::Arr(_) => return Err(runtime(&format!("数组没有属性 `{}`", seg.name))),
+            // 数组/空对象上的具名属性在 JS 里是 undefined（`.length` 另有节点）
+            Val::Arr(_) | Val::EmptyObj => Val::Undefined,
             // 原始类型装箱后没有业务属性
             _ => Val::Undefined,
         };
@@ -291,7 +297,7 @@ fn lookup<'a, D: Data<'a>>(v: Val<'a, D>, name: &str, optional: bool) -> Result<
         }
         // 原始类型被 JS 装箱后没有业务属性，一律 undefined
         Val::Str(_) | Val::Num(_) | Val::Bool(_) => Ok(Val::Undefined),
-        Val::Arr(_) => Err(runtime(&format!("数组没有属性 `{name}`"))),
+        Val::Arr(_) | Val::EmptyObj => Ok(Val::Undefined),
     }
 }
 

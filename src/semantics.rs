@@ -18,7 +18,7 @@ pub(crate) fn truthy<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
         Val::Num(n) => *n != 0.0 && !n.is_nan(),
         Val::Str(s) => !s.is_empty(),
         // 数组与对象恒为真（空数组也是 true）
-        Val::Arr(_) | Val::Obj(_) => true,
+        Val::Arr(_) | Val::Obj(_) | Val::EmptyObj => true,
     }
 }
 
@@ -51,6 +51,7 @@ pub(crate) fn loose_eq<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool 
         (Num(x), Num(y)) => x == y,
         (Str(x), Str(y)) => x == y,
         (Arr(_), _) | (_, Arr(_)) | (Obj(_), _) | (_, Obj(_)) => false,
+        (EmptyObj, _) | (_, EmptyObj) => false,
         _ => match (to_number(a), to_number(b)) {
             (Some(x), Some(y)) => x == y,
             _ => false,
@@ -81,7 +82,7 @@ pub(crate) fn to_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<f64> {
         Val::Undefined => Some(f64::NAN),
         Val::Str(s) => Some(str_to_number(s)),
         // 数组/对象在 JS 里走 ToPrimitive，此处不实现
-        Val::Arr(_) | Val::Obj(_) => None,
+        Val::Arr(_) | Val::Obj(_) | Val::EmptyObj => None,
     }
 }
 

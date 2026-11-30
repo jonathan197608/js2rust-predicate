@@ -29,8 +29,23 @@
   唯一判等语义：类型敏感严格相等（`[22].includes("22")` 为 false）。
 - `M4` 分层基准 `examples/bench.rs`：4 子句混合 **160–190 ns/行**、单 `.includes`（3/25/40 元素）**22–34 ns/行**，
   计数 allocator 实测 200k 行**热路径 0 次分配**。
+- `M5` 审计闭环（`audit/`，`publish = false`）：从仓库提取 124 条 `@filter` 语料；
+  用 **rquickjs 0.6.2**（生产 pin）复刻 `directive.rs` 的拼接与逐行 `eval::<bool>` 做 goldens；
+  派生行生成器按字段值域扫描 + 字段对组合，每表达式最多 160 行、12 组 params。
+  结果：107 条可编译 × 30 808 组对拍 → **零差异**（硬差异 0 / 放宽 0）。
 - `M4` 适配示例 `examples/serde_json_adapter.rs`：两种数据源收敛为 `enum AnyVal` + 协变 impl，可直接照搬到调用方。
 - 测试：28 条（语义层 12 + 集成 16），含可选链短路、缺失键、`!= null`、UTF-16 长度、类型敏感相等。
+
+### Fixed（M5 审计发现，均为对齐生产语义）
+
+- **`params` 缺省是空对象，不是 `undefined`**：生产端先 `JSON.parse("{}")`，
+  所以 `params.service_operation` 得到 `undefined` 而不是抛 TypeError。此前实现会报
+  `Runtime`，导致 `item?.a.b === params.b` 这类表达式在参数缺省时行为不一致（审计命中 33 组）。
+- **表达式结果必须是布尔**：生产的 `ctx.eval::<bool>` 对 `undefined`/数字/字符串
+  抛转换错误，不做 truthiness 兜底。此前实现在结果为 `undefined` 时返回 `false`
+  （审计命中 314 组）；现在与生产一致报 `ErrorKind::Runtime`。
+- **`parseInt(布尔)` 应为 `NaN`**：先转字符串 `"true"`/`"false"`，无数字前缀。
+  此前返回 1/0，使 `parseInt(x) <= 100` 在布尔字段上反转（审计命中 2 组）。
 
 ### Notes
 

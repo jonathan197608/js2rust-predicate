@@ -1,4 +1,5 @@
 /target
 Cargo.lock
 audit/corpus/
+audit/reports/
 audit/tap/
