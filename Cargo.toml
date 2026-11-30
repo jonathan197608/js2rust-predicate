@@ -7,6 +7,7 @@ license = "MIT"
 description = "Compile side-effect-free JavaScript predicates into a zero-allocation Rust evaluator"
 repository = "https://github.com/jonathan197608/js2rust-predicate"
 readme = "README.md"
+documentation = "https://docs.rs/js2rust-predicate"
 keywords = ["javascript", "predicate", "filter", "dsl"]
 categories = ["parser-implementations"]
 include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]

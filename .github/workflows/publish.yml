@@ -1,0 +1,27 @@
+name: publish
+
+# 只在打 tag 时发布：`git tag v0.1.0 && git push origin v0.1.0`
+# 需要仓库 secret `CARGO_REGISTRY_TOKEN`（crates.io 的 publish token）。
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 门禁（与 ci.yml 一致）
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo doc --no-deps
+      - name: 发布前核对打包清单
+        run: cargo package --list
+      - name: 发布
+        run: cargo publish --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        env:
+          CARGO_TERM_COLOR: always
