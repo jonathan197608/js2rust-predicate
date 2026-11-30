@@ -159,6 +159,42 @@ dev-dependencies 只有 `serde_json`，只为适配示例服务，不进运行�
 3. 常量折叠、路径预绑定、字面量数组预建常量表（≤31 元素排序二分、≥32 哈希）；
 4. 求值零分配：字符串借用、绑定进固定槽位数组。
 
+## 编译期检查 API（供 codegen 复用）
+
+本 crate 除了运行期求值，还把《js2rust 定型 struct 链式访问翻译规范》里的**编译期检查**
+做成了两个可复用模块——js2rust 侧直接 `use`，不必自己复刻一遍规则：
+
+| 模块 | 作用 |
+|---|---|
+| `chain` | 段序列 → 生成计划（哪几段要判空）、诊断（可选链与类型不一致）、确定性命名、JSDoc 字典识别、方法白名单 |
+| `nulls` | 用本 crate 的词法器扫描 `=== null` / `=== undefined` / `typeof … === "undefined"` / `void 0`，合并模型下报 `E_NULL_STRICT` |
+
+```rust
+use js2rust_predicate::chain::{self, Chain, SegType, Segment, Step};
+
+let segs = [
+    Segment::field("detail", SegType::Optional, false),          // detail: Option<Detail>
+    Segment::field("logistics_company", SegType::Optional, true), // 访问处写了 ?.
+];
+let plan = chain::plan(&Chain::item(&segs));
+assert_eq!(plan.steps()[0], Step::OptField("detail"));
+assert!(plan.returns_option());
+assert!(!plan.has_errors());
+```
+
+诊断码与文档逐条对应：`E_NONOPT_ON_OPTIONAL`（可空容器没写 `?.`，附"改成什么"的建议）、
+`E_DYN_KEY_ON_STRUCT`（变量键打在定型 struct）、`E_MAP_VALUE_MIXED`、
+`W_REDUNDANT_CHAIN`（非空容器多写 `?.`）、`E_NAME_UNRESOLVED`（消歧到 `__6` 仍冲突）。
+负下标与非整数下标在编译期折成常量 `undefined`；`Object.<string, T>` 由 `chain::jsdoc_map` 解析
+（`Object.<number, T>` 不认，元素类型混合直接报错）。
+
+`Step` 只描述"这一段取到什么值"：`Field` 非空、`OptField` 可空、`Index`/`VarIndex` 取自数组或字典
+（恒 `Option`）。`?` 出现在**下一步**的开头，codegen 顺序渲染时按 `Step::is_option()` 记账即可。
+完整可运行示例见 `examples/chain_check.rs`（`cargo run --example chain_check`）。
+
+命名是确定性的：按段序列排序发放，同一条链（含可选标记）共享一个函数名，
+`item.a.b` 与 `item.a_b` 这类同形冲突自动加 `__2`，保留字/派生方法名加 `_v`。
+
 ## 审计
 
 对外发布前要求：本地业务语料（**不入库**）全量零差异。语料与 harness 放在
@@ -185,8 +221,8 @@ cargo run -p audit --release -- compare --repo <znpt 仓库>
 | M2 | lexer + Pratt parser + 语法契约（支持/拒绝两类各一组测试） | 完成 |
 | M3 | 编译期优化（常量折叠/路径预绑定/字面量数组特化）+ `Program::eval` | 完成 |
 | M4 | 数字字面量数组、两档常量表、分层基准、零分配计数、`examples/serde_json_adapter.rs` | 完成 |
-| M5 | 审计闭环（业务语料零差异） | 待做 |
-| M6 | 发布 crates.io | 待做 |
+| M5 | 审计闭环（业务语料零差异） | 完成 |
+| M6 | 发布 crates.io | 待发布（本地 `cargo publish`，等通知） |
 
 ## License
 

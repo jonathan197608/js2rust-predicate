@@ -21,8 +21,10 @@ pub(crate) fn parse(src: &str) -> Result<Program, Error> {
 struct Parser<'a> {
     toks: Vec<Token<'a>>,
     pos: usize,
-    /// 已声明/已绑定的名字，下标即槽位。
-    locals: Vec<String>,
+    /// 作用域栈：名字 → 槽位。查找从尾部开始，后进作用域遮蔽外层同名绑定。
+    locals: Vec<(String, u16)>,
+    /// 已分配过的槽位总数（单调递增），即 `Program::slots`。
+    next_slot: u16,
     nodes: usize,
     depth: u32,
 }
@@ -33,6 +35,7 @@ impl<'a> Parser<'a> {
             toks: Lexer::new(src).tokenize()?,
             pos: 0,
             locals: Vec::new(),
+            next_slot: 0,
             nodes: 0,
             depth: 0,
         })
@@ -85,12 +88,22 @@ impl<'a> Parser<'a> {
     }
 
     fn alloc_slot(&mut self, name: String) -> Result<u16, Error> {
-        if self.locals.len() as u16 >= MAX_SLOTS {
+        if self.next_slot >= MAX_SLOTS {
             return Err(self.limit("槽位数超过 16"));
         }
-        let slot = self.locals.len() as u16;
-        self.locals.push(name);
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        self.locals.push((name, slot));
         Ok(slot)
+    }
+
+    /// 按名字找槽位：从作用域栈尾部向前，内层绑定遮蔽外层同名绑定。
+    fn lookup(&self, name: &str) -> Option<u16> {
+        self.locals
+            .iter()
+            .rev()
+            .find(|(n, _)| n.as_str() == name)
+            .map(|&(_, slot)| slot)
     }
 
     // ---- 顶层 ----
@@ -101,8 +114,12 @@ impl<'a> Parser<'a> {
             self.peek(),
             Tok::Ident("const") | Tok::Ident("let") | Tok::Ident("var")
         ) {
+            let kw = match self.peek() {
+                Tok::Ident(k) => *k,
+                _ => "",
+            };
             self.bump();
-            if let Some(b) = self.decl()? {
+            if let Some(b) = self.decl(kw)? {
                 bindings.push(b);
             }
         }
@@ -116,20 +133,34 @@ impl<'a> Parser<'a> {
         Ok(Program {
             bindings,
             result,
-            slots: self.locals.len() as u16,
+            slots: self.next_slot,
         })
     }
 
-    fn decl(&mut self) -> Result<Option<Binding>, Error> {
+    fn decl(&mut self, kw: &str) -> Result<Option<Binding>, Error> {
         let name = match self.peek() {
             Tok::Ident(n) => n.to_string(),
             _ => return Err(self.syntax("声明后缺少变量名")),
         };
         if matches!(
             name.as_str(),
-            "item" | "params" | "undefined" | "null" | "true" | "false" | "parseInt" | "Array"
+            "item"
+                | "params"
+                | "undefined"
+                | "null"
+                | "true"
+                | "false"
+                | "parseInt"
+                | "Array"
+                | "const"
+                | "let"
+                | "var"
         ) {
             return Err(self.syntax("不能声明保留名"));
+        }
+        // `const`/`let` 重复声明在 JS 里是语法错误；`var` 允许，后者遮蔽前者
+        if kw != "var" && self.locals.iter().any(|(n, _)| n.as_str() == name) {
+            return Err(self.syntax("重复声明（`const`/`let` 不许重复，换名或改用 `var`）"));
         }
         self.bump();
         if !matches!(self.peek(), Tok::Op(Op::Assign)) {
@@ -232,7 +263,23 @@ impl<'a> Parser<'a> {
                 }
                 Tok::OptDot => {
                     self.bump();
-                    e = self.member_tail(e, true)?;
+                    // `?.[i]`：可选下标。基座为 null/undefined 时短路成 undefined
+                    if matches!(self.peek(), Tok::LBracket) {
+                        self.bump();
+                        let index = self.expr()?;
+                        if !matches!(self.peek(), Tok::RBracket) {
+                            return Err(self.syntax("下标未闭合"));
+                        }
+                        self.bump();
+                        self.node()?;
+                        e = Expr::Index {
+                            base: Box::new(e),
+                            index: Box::new(index),
+                            optional: true,
+                        };
+                    } else {
+                        e = self.member_tail(e, true)?;
+                    }
                 }
                 Tok::LBracket => {
                     self.bump();
@@ -260,6 +307,7 @@ impl<'a> Parser<'a> {
     fn member_tail(&mut self, base: Expr, optional: bool) -> Result<Expr, Error> {
         let name = match self.peek() {
             Tok::Ident(n) => n.to_string(),
+            Tok::LParen => return Err(self.unsupported("不支持可选调用 `f?.()`")),
             _ => return Err(self.syntax("`.` 之后缺少属性名")),
         };
         self.bump();
@@ -304,8 +352,11 @@ impl<'a> Parser<'a> {
                     return Err(self.unsupported("`.some` 只支持 `x => expr` 形式"));
                 }
                 self.bump();
+                // 回调参数只活在回调体内：退出时弹栈，避免泄漏到外层作用域
+                let mark = self.locals.len();
                 let slot = self.alloc_slot(param)?;
                 let body = self.expr()?;
+                self.locals.truncate(mark);
                 self.node()?;
                 args.push(Expr::Arrow {
                     slot,
@@ -416,10 +467,10 @@ impl<'a> Parser<'a> {
             "Math" | "Date" | "JSON" | "String" | "Number" | "Boolean" | "Object" | "RegExp" => {
                 Err(self.unsupported(&format!("不支持内置对象 `{name}`")))
             }
-            _ => match self.locals.iter().position(|n| n == name) {
+            _ => match self.lookup(name) {
                 Some(i) => {
                     self.bump();
-                    Ok(Expr::Local(i as u16))
+                    Ok(Expr::Local(i))
                 }
                 None => Err(self.unsupported(&format!("未声明的标识符 `{name}`"))),
             },
@@ -490,12 +541,15 @@ impl<'a> Parser<'a> {
     fn sub_expr(&mut self, src: &'a str, offset: usize) -> Result<Expr, Error> {
         let mut sub = Parser::new(src).map_err(|e| e.shift(offset))?;
         sub.locals = self.locals.clone();
-        // 插值不是新作用域：深度与节点预算必须接着主解析器用，
-        // 否则嵌套模板能把计数清零，绕过上限把栈打穿
+        // 插值不是新作用域：深度、节点预算与槽位计数必须接着主解析器用，
+        // 否则嵌套模板能把计数清零，绕过上限把栈打穿；槽位少报则会让
+        // 插值里 `.some` 的参数写到 `Program::slots` 之外
         sub.depth = self.depth;
         sub.nodes = self.nodes;
+        sub.next_slot = self.next_slot;
         let inner = sub.expr().map_err(|e| e.shift(offset))?;
         self.nodes = sub.nodes;
+        self.next_slot = sub.next_slot;
         if !matches!(sub.peek(), Tok::Eof) {
             let mut err = sub.syntax("插值里有多个表达式");
             err = err.shift(offset);
@@ -598,6 +652,34 @@ mod tests {
         assert_eq!(kind_of("item.a)"), ErrorKind::Syntax);
         assert_eq!(kind_of("'unterminated"), ErrorKind::Syntax);
         assert_eq!(kind_of("`unterminated"), ErrorKind::Syntax);
+    }
+
+    #[test]
+    fn callback_param_scope_is_isolated() {
+        // 回调参数遮蔽外层同名绑定，出回调体即失效（JS 是 ReferenceError）
+        ok("const x = item.a; item.list.some(x => x === 1)");
+        assert_eq!(
+            kind_of("item.list.some(x => x === 1) && x === 1"),
+            ErrorKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn duplicate_declaration_rules() {
+        assert_eq!(
+            kind_of("const a = 1; const a = 2; a === 2"),
+            ErrorKind::Syntax
+        );
+        assert_eq!(kind_of("let a = 1; let a = 2; a === 2"), ErrorKind::Syntax);
+        // `var` 允许重复声明，后者遮蔽前者
+        ok("var a = 1; var a = 2; a === 2");
+    }
+
+    #[test]
+    fn optional_index_and_optional_call() {
+        ok("item.a?.[0] === 1");
+        ok("item.a?.[1].b === 1");
+        assert_eq!(kind_of("item.a?.(1)"), ErrorKind::Unsupported);
     }
 
     #[test]

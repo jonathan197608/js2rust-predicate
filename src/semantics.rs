@@ -65,14 +65,37 @@ pub(crate) fn loose_eq<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool 
 
 /// 抽象关系比较（`<` `<=` `>` `>=` 的共同基础）。
 ///
-/// 两侧都是字符串时按字符串序；否则都转成数字（NaN 参与则返回 `None`）。
+/// 两侧都是字符串时按 **UTF-16 码元序**（ECMAScript 的规则；BMP 之外与 Rust 的
+/// 码点序不同，如 `"😀" < "\u{FFFD}"` 在 JS 为 true、按码点序为 false）；
+/// 否则都转成数字（NaN 参与则返回 `None`）。
 pub(crate) fn compare<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> Option<Ordering> {
     match (a, b) {
-        (Val::Str(x), Val::Str(y)) => Some(x.cmp(y)),
+        (Val::Str(x), Val::Str(y)) => Some(str_cmp_utf16(x, y)),
         _ => {
             let x = to_number(a)?;
             let y = to_number(b)?;
             x.partial_cmp(&y)
+        }
+    }
+}
+
+/// 按 UTF-16 码元比较两个 JS 字符串。
+///
+/// 纯 ASCII 时 UTF-8 字节序与 UTF-16 码元序一致，走一次 `is_ascii` 快路径
+/// （日期、编号、状态码这类热路径字段都是 ASCII）。
+fn str_cmp_utf16(a: &str, b: &str) -> Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return a.cmp(b);
+    }
+    let mut ai = a.encode_utf16();
+    let mut bi = b.encode_utf16();
+    loop {
+        match (ai.next(), bi.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(u), Some(v)) if u == v => continue,
+            (Some(u), Some(v)) => return u.cmp(&v),
         }
     }
 }
@@ -96,18 +119,98 @@ fn is_js_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
 }
 
-/// JS `Number(string)` 的子集：去首尾空白、空串为 0、其余按十进制浮点解析。
+/// JS `Number(string)`：去首尾空白、空串为 0、`0x`/`0o`/`0b` 前缀、`Infinity`。
+///
+/// Rust 的 `parse::<f64>` 额外接受 `inf`/`infinity`/`nan` 等 JS 不认的写法，
+/// 所以先校验字面量形状，再做解析。
 fn str_to_number(s: &str) -> f64 {
     let t = s.trim_matches(is_js_space);
     if t.is_empty() {
         return 0.0;
     }
-    // Rust 接受 `inf` / `NaN` 字面，JS 不接受，先排除
-    let lower = t.to_ascii_lowercase();
-    if lower.contains("inf") || lower.contains("nan") {
+    if let Some(h) = strip_radix(t, "0x") {
+        return radix_value(h, 16);
+    }
+    if let Some(h) = strip_radix(t, "0o") {
+        return radix_value(h, 8);
+    }
+    if let Some(h) = strip_radix(t, "0b") {
+        return radix_value(h, 2);
+    }
+    match t {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    if is_decimal_literal(t) {
+        t.parse::<f64>().unwrap_or(f64::NAN)
+    } else {
+        f64::NAN
+    }
+}
+
+/// 去掉 `0x`/`0o`/`0b` 前缀（大小写不敏感），返回剩余数字串。
+fn strip_radix<'s>(s: &'s str, prefix: &str) -> Option<&'s str> {
+    let head = s.get(..2)?;
+    if head.eq_ignore_ascii_case(prefix) {
+        Some(&s[2..])
+    } else {
+        None
+    }
+}
+
+/// 按进制累加（JS 允许超出 f64 精度的长串，按浮点近似即可）。
+fn radix_value(digits: &str, radix: u32) -> f64 {
+    if digits.is_empty() {
         return f64::NAN;
     }
-    t.parse::<f64>().unwrap_or(f64::NAN)
+    let mut value = 0.0f64;
+    for c in digits.chars() {
+        match c.to_digit(radix) {
+            Some(d) => value = value * f64::from(radix) + f64::from(d),
+            None => return f64::NAN,
+        }
+    }
+    value
+}
+
+/// 是否是合法的十进制数字面量形状：`[+-]? (digits [. digits?]? | .digits) ([eE][+-]?digits)?`
+fn is_decimal_literal(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let mut digits = 0usize;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+        digits += 1;
+    }
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return false;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        i += 1;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        let mut exp_digits = 0usize;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+            exp_digits += 1;
+        }
+        if exp_digits == 0 {
+            return false;
+        }
+    }
+    i == b.len()
 }
 
 /// JS 字符串长度：按 UTF-16 码元计（emoji 占 2）。
@@ -115,9 +218,10 @@ pub(crate) fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
-/// JS `parseInt(str)` 的子集：跳过前导空白、可选正负号、取连续十进制数字前缀。
+/// JS `parseInt(str)` 的子集：跳过前导空白、可选正负号、`0x` 十六进制前缀、
+/// 其余取连续十进制数字前缀。无数字前缀返回 `NaN`。
 ///
-/// 无数字前缀返回 `NaN`。不处理 `0x` 十六进制与 `radix` 参数（语料未使用）。
+/// 不处理 `radix` 参数与 `0o`/`0b` 前缀（语料未使用）。
 pub(crate) fn parse_int(s: &str) -> f64 {
     let t = s.trim_start_matches(is_js_space);
     let (neg, rest) = match t.as_bytes().first() {
@@ -125,6 +229,11 @@ pub(crate) fn parse_int(s: &str) -> f64 {
         Some(b'+') => (false, &t[1..]),
         _ => (false, t),
     };
+    if let Some(hex) = strip_radix(rest, "0x") {
+        let digits: String = hex.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        let v = radix_value(&digits, 16);
+        return if neg { -v.abs() } else { v };
+    }
     let mut value = 0.0f64;
     let mut any = false;
     for c in rest.chars() {

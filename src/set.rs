@@ -136,7 +136,10 @@ impl ConstSet {
             }
             (ConstSet::IntHash(set), Probe::Num(n)) => int_of(n).is_some_and(|i| set.contains(&i)),
             (ConstSet::NumSorted(set), Probe::Num(n)) => {
-                set.binary_search_by(|item| item.total_cmp(&n)).is_ok()
+                // 集合按 `total_cmp` 排序，而 `includes` 用的是 SameValueZero：
+                // `±0` 必须互通，`NaN` 命中自身（`total_cmp` 已保证后者）
+                let hit = |k: f64| set.binary_search_by(|item| item.total_cmp(&k)).is_ok();
+                hit(n) || (n == 0.0 && hit(-0.0))
             }
             _ => false,
         }

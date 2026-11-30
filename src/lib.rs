@@ -12,14 +12,20 @@
 //!
 //! 支持与不支持的语法清单、以及逐条语义，见仓库 README。
 //!
+//! 除了运行期求值，本 crate 也提供编译期检查 API（[`chain`]、[`nulls`]），
+//! 供 codegen 侧（如 js2rust 的定型 struct 模式）判断一条链该怎么生成、
+//! JS 的空值写法是否与定型类型冲突。
+//!
 //! 用法：`compile(src)?` 得到 [`Program`]，再对每行调用 [`Program::eval`]。
 //! 缓存、JSON 解析、异步集成都留给调用方。
 
 mod ast;
+pub mod chain;
 mod compile;
 mod error;
 mod eval;
 mod lexer;
+pub mod nulls;
 mod parser;
 mod semantics;
 mod set;

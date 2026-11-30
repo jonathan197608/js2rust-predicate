@@ -452,3 +452,121 @@ fn number_stringification_matches_js() {
     let s3 = [("s", Json::Str("x0.000001y"))];
     assert!(p3.eval(obj(&s3), None).unwrap());
 }
+
+// ---- 第二轮审计的回归用例 ----
+
+#[test]
+fn some_param_shadows_outer_binding() {
+    // 回调参数必须遮蔽外层同名绑定。旧实现正向查找到外层槽位，这里会静默算错。
+    let p = compile("const x = item.a; item.list.some(x => x === 1)").unwrap();
+    let list = [Json::Num(1.0), Json::Num(2.0)];
+    let kv = [("a", Json::Num(0.0)), ("list", Json::Arr(&list))];
+    assert!(p.eval(obj(&kv), None).unwrap());
+}
+
+#[test]
+fn some_param_is_scoped_to_callback() {
+    // 回调参数出作用域后不可见：JS 是 ReferenceError，这里在编译期拒绝
+    let e = compile("item.list.some(x => x === 1) && x === 1").unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+}
+
+#[test]
+fn duplicate_declaration_rules() {
+    // `const`/`let` 重复声明在 JS 里是语法错误
+    let e = compile("const a = 1; const a = 2; a === 2").unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Syntax);
+    // `var` 允许重复，后者遮蔽前者
+    let p = compile("var a = 1; var a = 2; a === 2").unwrap();
+    let none: [(&'static str, Json<'static>); 0] = [];
+    assert!(p.eval(obj(&none), None).unwrap());
+}
+
+#[test]
+fn length_on_non_container_is_undefined() {
+    let empty: [(&'static str, Json<'static>); 0] = [];
+    let p = compile("item.o.length > 0").unwrap();
+    assert!(!p.eval(obj(&[("o", obj(&empty))]), None).unwrap());
+
+    // JS 里数字/布尔上的 `.length` 同样是 undefined，不是抛错
+    let p2 = compile("item.n.length === 0").unwrap();
+    assert!(!p2.eval(obj(&[("n", Json::Num(7.0))]), None).unwrap());
+}
+
+#[test]
+fn empty_array_includes_is_false() {
+    let p = compile("[].includes(item.a)").unwrap();
+    assert!(!p.eval(obj(&[("a", Json::Num(1.0))]), None).unwrap());
+}
+
+#[test]
+fn string_order_is_utf16_not_codepoint() {
+    // "😀"(U+1F600) 在 UTF-16 里首码元 0xD83D，小于 U+FFFD；按码点序结论相反
+    let p = compile("item.s < '\u{FFFD}'").unwrap();
+    assert!(p.eval(obj(&[("s", Json::Str("\u{1F600}"))]), None).unwrap());
+
+    // ASCII 快路径与字节序一致
+    let p2 = compile("item.s < 'b'").unwrap();
+    assert!(p2.eval(obj(&[("s", Json::Str("abc"))]), None).unwrap());
+}
+
+#[test]
+fn float_set_includes_treats_negative_zero_as_zero() {
+    // 集合非全整数时走 NumSorted（total_cmp 排序），`±0` 必须互通
+    let p = compile("[1.5, -0].includes(item.z)").unwrap();
+    assert!(p.eval(obj(&[("z", Json::Num(0.0))]), None).unwrap());
+}
+
+#[test]
+fn parse_int_edges() {
+    let p = compile("parseInt(item.s) === 16").unwrap();
+    assert!(p.eval(obj(&[("s", Json::Str("0x10"))]), None).unwrap());
+
+    // parseInt(Infinity) 在 JS 里先字符串化成 "Infinity"，得到 NaN
+    let q = compile("parseInt(item.inf) === parseInt(item.inf)").unwrap();
+    assert!(
+        !q.eval(obj(&[("inf", Json::Num(f64::INFINITY))]), None)
+            .unwrap()
+    );
+}
+
+#[test]
+fn to_number_matches_js_for_radix_and_infinity() {
+    let p = compile("item.hex == 16").unwrap();
+    assert!(p.eval(obj(&[("hex", Json::Str("0x10"))]), None).unwrap());
+
+    let q = compile("item.inf > 1e308").unwrap();
+    assert!(
+        q.eval(obj(&[("inf", Json::Str("Infinity"))]), None)
+            .unwrap()
+    );
+
+    // JS 不认小写 "inf" / "infinity"
+    let r = compile("item.bad == 0").unwrap();
+    assert!(!r.eval(obj(&[("bad", Json::Str("inf"))]), None).unwrap());
+}
+
+#[test]
+fn array_string_key_is_index() {
+    let list = [Json::Num(1.0), Json::Num(2.0)];
+    let p = compile("item.list['0'] === 1").unwrap();
+    assert!(p.eval(obj(&[("list", Json::Arr(&list))]), None).unwrap());
+
+    let q = compile("item.list['length'] === 2").unwrap();
+    assert!(q.eval(obj(&[("list", Json::Arr(&list))]), None).unwrap());
+
+    // 非规范数字键（"01"）在数组上是普通属性，取到 undefined
+    let r = compile("item.list['01'] !== 1").unwrap();
+    assert!(r.eval(obj(&[("list", Json::Arr(&list))]), None).unwrap());
+}
+
+#[test]
+fn optional_index_short_circuits() {
+    let list = [Json::Num(1.0)];
+    let p = compile("item.list?.[0] === 1").unwrap();
+    assert!(p.eval(obj(&[("list", Json::Arr(&list))]), None).unwrap());
+
+    // 缺失基座：`undefined?.[0]` 是 undefined
+    let q = compile("item.miss?.[0] === undefined").unwrap();
+    assert!(q.eval(obj(&[]), None).unwrap());
+}

@@ -1,0 +1,1162 @@
+//! 链式访问的编译期检查（供 codegen 复用）。
+//!
+//! 本模块**不碰数据、不做求值**：输入是一条链的段序列加上每段的静态类型，
+//! 输出是 codegen 需要的三样东西——
+//!
+//! 1. **需要判空的段**：据此决定生成 `as_ref()?` 还是裸字段访问；
+//! 2. **与 JS 写法不一致的段**：可空容器上的访问没写 `?.`、非空容器多写了 `?.`、
+//!    变量键打在定型 struct 上……都是编译期就能拦下来的错误；
+//! 3. **这条链该叫什么名字**：确定性、可去重、命名冲突自动消解。
+//!
+//! 规则与《js2rust 定型 struct 链式访问翻译规范》一一对应，错误码沿用文档编号
+//! （`E_NONOPT_ON_OPTIONAL`、`E_DYN_KEY_ON_STRUCT` 等）。
+//!
+//! # 例
+//!
+//! ```text
+//! item.detail?.logistics_company     // detail: Option<Detail>
+//!
+//! Chain {
+//!     base: Base::Item,
+//!     base_ty: SegType::Present,
+//!     base_nullable: false,
+//!     segs: [
+//!         Segment::field("detail", SegType::Optional, false),
+//!         Segment::field("logistics_company", SegType::Optional, true),
+//!     ],
+//! }
+//!
+//! plan(&chain).steps == [OptField("detail"), OptField("logistics_company")]
+//! plan(&chain).returns_option == true
+//! plan(&chain).diagnostics == []       // 叶段是 Option 不需要 `?.`
+//! ```
+//!
+//! 注意 `?.` 的归属：`a?.b` 里的 `?.` 记在**被访问的那一段** `b` 上，检查时比对
+//! 的是它的容器（上一段的类型）。
+//!
+//! 同一条链去掉 `?.` 就会得到一条错误（`Option` 字段后面还要下钻却没写可选链）：
+//!
+//! ```text
+//! plan(&chain).diagnostics[0].code_str() == "E_NONOPT_ON_OPTIONAL"
+//! ```
+
+use std::fmt;
+
+/// 链的基座。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Base {
+    /// `item`（当前行数据）
+    Item,
+    /// `params`
+    Params,
+    /// 局部绑定（`const`/`let`/`var` 的变量，或 `.some` 的回调参数）
+    Local,
+}
+
+impl Base {
+    fn name(self) -> &'static str {
+        match self {
+            Base::Item => "item",
+            Base::Params => "params",
+            Base::Local => "local",
+        }
+    }
+}
+
+/// 变量下标的静态类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IndexTy {
+    /// 整数型（`i64` 一类），转 `usize` 用 `try_from` 一次拦掉负值与溢出
+    I64,
+    /// 浮点型，必须额外做整性检查（`1.0` 是下标、`1.5` 是 undefined）
+    F64,
+}
+
+impl IndexTy {
+    fn key(self) -> &'static str {
+        match self {
+            IndexTy::I64 => "i64",
+            IndexTy::F64 => "f64",
+        }
+    }
+}
+
+/// 一个链段的形态。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SegKind<'s> {
+    /// `.name`，或 `["name"]` 这种静态键（调用方在建模时已折叠成同一种）
+    Field(&'s str),
+    /// `[k]`，下标是字面量（已求值，保留浮点以便识别 `1.5` 这种非法下标）
+    ConstIndex(f64),
+    /// `[expr]`，下标是变量
+    VarIndex {
+        /// 变量名，只用于诊断文案与命名
+        name: &'s str,
+        /// 变量的静态类型
+        ty: IndexTy,
+    },
+}
+
+/// 段取到的值的类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegType<'s> {
+    /// 一定有值（JSDoc 里非可选）
+    Present,
+    /// 可空：数据里可能缺键，或显式 `null`
+    Optional,
+    /// `Object.<string, T>` 字典，`&str` 是元素类型原文（用于检查是否混合类型）
+    Map(&'s str),
+    /// 推断不出：按"必有值"处理，且不因可空性报错
+    Unknown,
+}
+
+impl<'s> SegType<'s> {
+    /// 该段是否可能为 null/undefined。
+    pub fn is_nullable(self) -> bool {
+        matches!(self, SegType::Optional)
+    }
+}
+
+/// 链上的一段。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Segment<'s> {
+    /// 段的形态
+    pub kind: SegKind<'s>,
+    /// JS 里是否写了 `?.`（静态键也可写成 `?.["...]`，同样记为 true）
+    pub optional: bool,
+    /// 这一段取到的值的类型
+    pub ty: SegType<'s>,
+}
+
+impl<'s> Segment<'s> {
+    /// 字段段。
+    pub fn field(name: &'s str, ty: SegType<'s>, optional: bool) -> Self {
+        Self {
+            kind: SegKind::Field(name),
+            optional,
+            ty,
+        }
+    }
+
+    /// 字面量下标段。
+    pub fn const_index(k: f64, ty: SegType<'s>, optional: bool) -> Self {
+        Self {
+            kind: SegKind::ConstIndex(k),
+            optional,
+            ty,
+        }
+    }
+
+    /// 变量下标段。
+    pub fn var_index(name: &'s str, index_ty: IndexTy, ty: SegType<'s>, optional: bool) -> Self {
+        Self {
+            kind: SegKind::VarIndex { name, ty: index_ty },
+            optional,
+            ty,
+        }
+    }
+}
+
+/// 一条链：基座 + 若干段。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chain<'s> {
+    /// 基座
+    pub base: Base,
+    /// 基座本身的类型（`params` 声明为可选时是 `Optional`）
+    pub base_ty: SegType<'s>,
+    /// 基座是否可空（等价于 `base_ty.is_nullable()`，单独给出是因为 `item` 恒为对象）
+    pub base_nullable: bool,
+    /// 段序列，按 JS 源码顺序
+    pub segs: &'s [Segment<'s>],
+}
+
+impl<'s> Chain<'s> {
+    /// 以 `item` 为基座、不可空的链。
+    pub fn item(segs: &'s [Segment<'s>]) -> Self {
+        Self {
+            base: Base::Item,
+            base_ty: SegType::Present,
+            base_nullable: false,
+            segs,
+        }
+    }
+
+    /// 以 `params` 为基座，并显式给出它是否可空。
+    pub fn params(nullable: bool, segs: &'s [Segment<'s>]) -> Self {
+        Self {
+            base: Base::Params,
+            base_ty: if nullable {
+                SegType::Optional
+            } else {
+                SegType::Present
+            },
+            base_nullable: nullable,
+            segs,
+        }
+    }
+}
+
+/// 诊断级别。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Severity {
+    /// 阻断生成
+    Error,
+    /// 不阻断，但应该清理
+    Warning,
+}
+
+/// 诊断码，与规范文档的编号一致。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Code {
+    /// `Option` 段作基座/中间段，但 JS 没写 `?.`（`E_NONOPT_ON_OPTIONAL`）
+    NonOptOnOptional,
+    /// 变量键打在定型 struct 上（`E_DYN_KEY_ON_STRUCT`）
+    DynamicKeyOnStruct,
+    /// `Object.<string, T>` 的 `T` 不唯一（`E_MAP_VALUE_MIXED`）
+    MapValueMixed,
+    /// 链上出现非白名单调用（`E_CHAIN_HAS_CALL`）
+    ChainHasCall,
+    /// 合并模式下出现严格空值判别（`E_NULL_STRICT`）
+    NullStrict,
+    /// 命名消歧到上限仍冲突（`E_NAME_UNRESOLVED`）
+    NameCollisionUnresolved,
+    /// 非空字段却写了 `?.`（`W_REDUNDANT_CHAIN`）
+    RedundantOptionalChain,
+}
+
+impl Code {
+    /// 文档里的错误码字符串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::NonOptOnOptional => "E_NONOPT_ON_OPTIONAL",
+            Code::DynamicKeyOnStruct => "E_DYN_KEY_ON_STRUCT",
+            Code::MapValueMixed => "E_MAP_VALUE_MIXED",
+            Code::ChainHasCall => "E_CHAIN_HAS_CALL",
+            Code::NullStrict => "E_NULL_STRICT",
+            Code::NameCollisionUnresolved => "E_NAME_UNRESOLVED",
+            Code::RedundantOptionalChain => "W_REDUNDANT_CHAIN",
+        }
+    }
+
+    /// 级别。
+    pub fn severity(self) -> Severity {
+        match self {
+            Code::RedundantOptionalChain => Severity::Warning,
+            _ => Severity::Error,
+        }
+    }
+}
+
+/// 一条诊断。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    code: Code,
+    segment: Option<usize>,
+    offset: Option<usize>,
+    message: String,
+    suggestion: Option<String>,
+}
+
+impl Diagnostic {
+    /// 构造一条诊断。
+    pub fn new(code: Code, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            segment: None,
+            offset: None,
+            message: message.into(),
+            suggestion: None,
+        }
+    }
+
+    /// 关联到链上的第几段。
+    #[must_use]
+    pub fn with_segment(mut self, segment: usize) -> Self {
+        self.segment = Some(segment);
+        self
+    }
+
+    /// 关联源码字节偏移（空值判别扫描用）。
+    #[must_use]
+    pub fn with_offset(mut self, offset: usize) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+
+    /// 给出一条可直接贴给上游的整改建议。
+    #[must_use]
+    pub fn with_suggestion(mut self, suggestion: impl Into<String>) -> Self {
+        self.suggestion = Some(suggestion.into());
+        self
+    }
+
+    /// 诊断码。
+    pub fn code(&self) -> Code {
+        self.code
+    }
+
+    /// 诊断码字符串。
+    pub fn code_str(&self) -> &'static str {
+        self.code.as_str()
+    }
+
+    /// 级别。
+    pub fn severity(&self) -> Severity {
+        self.code.severity()
+    }
+
+    /// 链上第几段（空值判别的诊断是 `None`）。
+    pub fn segment(&self) -> Option<usize> {
+        self.segment
+    }
+
+    /// 源码字节偏移。
+    pub fn offset(&self) -> Option<usize> {
+        self.offset
+    }
+
+    /// 人读的说明。
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// 整改建议。
+    pub fn suggestion(&self) -> Option<&str> {
+        self.suggestion.as_deref()
+    }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code.as_str(), self.message)?;
+        if let Some(s) = &self.suggestion {
+            write!(f, " 建议：{s}")?;
+        }
+        Ok(())
+    }
+}
+
+/// 生成计划里的一步：描述"这一段取到什么类型的值"。
+///
+/// `?` 前缀不在这里表达——它由**上一步**是否为 Option 决定，codegen 顺序渲染时
+/// 记账即可（见 `examples/chain_check.rs`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step<'s> {
+    /// 非空字段：`self.name`
+    Field(&'s str),
+    /// 可空字段：`self.name.as_ref()`，取到 `Option<&T>`
+    OptField(&'s str),
+    /// 常量下标：`self.arr.get(k)`，取到 `Option<&T>`
+    Index(usize),
+    /// 变量下标：`self.arr.get(idx)`，取到 `Option<&T>`
+    VarIndex(IndexTy),
+}
+
+impl Step<'_> {
+    /// 这一步取到的值是否为 `Option`（决定下一步要不要加 `?`）。
+    pub fn is_option(&self) -> bool {
+        !matches!(self, Step::Field(_))
+    }
+}
+
+/// 一条链的生成计划。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChainPlan<'s> {
+    steps: Vec<Step<'s>>,
+    returns_option: bool,
+    constant_undefined: bool,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'s> ChainPlan<'s> {
+    /// 逐步的生成指令，与段序列一一对应（`constant_undefined` 时会截断）。
+    pub fn steps(&self) -> &[Step<'s>] {
+        &self.steps
+    }
+
+    /// 是否应生成 `Option<&T>` 返回类型（链上任一段被判空过）。
+    pub fn returns_option(&self) -> bool {
+        self.returns_option
+    }
+
+    /// 整条链在 JS 里恒为 `undefined`（负下标、非整数常量下标），codegen 可折成 `None`。
+    pub fn is_constant_undefined(&self) -> bool {
+        self.constant_undefined
+    }
+
+    /// 诊断列表（错误与告警混排，按段序）。
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// 是否存在阻断级诊断。
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity() == Severity::Error)
+    }
+
+    /// 是否存在告警。
+    pub fn has_warnings(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity() == Severity::Warning)
+    }
+}
+
+/// 给一条链出生成计划。
+///
+/// 检查项（对应规范的章节）：
+///
+/// - 容器可空（基座可空，或上一段类型是 `Option`）却没写 `?.`（1.5、2.3）；
+/// - 叶段是 `Option`：允许，但整条链返回 `Option`（1.5、3.2）；
+/// - 非空段写了 `?.`：放行 + 告警（1.5）；
+/// - 负下标 / 非整数常量下标：折成常量 `undefined`（4.1）；
+/// - 变量键打在定型 struct 上：错误；打在 `Map` 上：放行（4.3）；
+/// - `Map` 元素类型混合：错误（4.3）。
+pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
+    let mut steps = Vec::with_capacity(chain.segs.len());
+    let mut diagnostics = Vec::new();
+    let mut returns_option = false;
+    let mut constant_undefined = false;
+
+    for (i, seg) in chain.segs.iter().enumerate() {
+        // 负数或非整数下标在数组上恒为 undefined（4.1），整条链直接折成常量
+        if let SegKind::ConstIndex(k) = seg.kind {
+            if k.is_nan() || k < 0.0 || k.fract() != 0.0 {
+                constant_undefined = true;
+                break;
+            }
+        }
+        // 本段要访问的容器：第 0 段是基座，其余是上一段取到的值
+        let container_ty = if i == 0 {
+            chain.base_ty
+        } else {
+            chain.segs[i - 1].ty
+        };
+        let container_nullable = container_ty.is_nullable() || (i == 0 && chain.base_nullable);
+
+        if container_nullable && !seg.optional {
+            diagnostics.push(
+                Diagnostic::new(
+                    Code::NonOptOnOptional,
+                    format!(
+                        "`{}` 的容器可空却没写可选链，缺失时会抛 TypeError",
+                        render_path(chain)
+                    ),
+                )
+                .with_segment(i)
+                .with_suggestion(format!("改为 {}", render_path_opt(chain, i))),
+            );
+        }
+        if seg.optional && !container_nullable && container_ty != SegType::Unknown {
+            diagnostics.push(
+                Diagnostic::new(
+                    Code::RedundantOptionalChain,
+                    format!("`{}` 的容器非空，`?.` 是多余的", render_path(chain)),
+                )
+                .with_segment(i)
+                .with_suggestion("去掉该段的 `?.`"),
+            );
+        }
+
+        match seg.kind {
+            SegKind::Field(name) => {
+                if seg.ty.is_nullable() {
+                    steps.push(Step::OptField(name));
+                } else {
+                    steps.push(Step::Field(name));
+                }
+            }
+            SegKind::ConstIndex(k) => {
+                steps.push(Step::Index(k as usize));
+                returns_option = true;
+            }
+            SegKind::VarIndex { name, ty } => {
+                // 变量键只对 Map 合法（4.3），容器类型取上一段
+                match container_ty {
+                    SegType::Map(value) => {
+                        if let Some(d) = mixed_map_value(value) {
+                            diagnostics.push(d.with_segment(i));
+                        }
+                    }
+                    SegType::Unknown => {}
+                    _ => diagnostics.push(
+                        Diagnostic::new(
+                            Code::DynamicKeyOnStruct,
+                            format!(
+                                "变量键 `[{name}]` 打在定型 struct 上，只能在 `Object.<string, T>` 上使用"
+                            ),
+                        )
+                        .with_segment(i)
+                        .with_suggestion("补 JSDoc `Object.<string, T>`，或把键改成静态字段名"),
+                    ),
+                }
+                steps.push(Step::VarIndex(ty));
+                returns_option = true;
+            }
+        }
+
+        if container_nullable || seg.ty.is_nullable() {
+            returns_option = true;
+        }
+    }
+
+    ChainPlan {
+        steps,
+        returns_option,
+        constant_undefined,
+        diagnostics,
+    }
+}
+
+/// 把一条链渲染成 JS 风格文本，用于诊断与 `/// js:` 文档注释。
+pub fn render_path(chain: &Chain<'_>) -> String {
+    render_path_inner(chain, None)
+}
+
+/// 同 [`render_path`]，但把第 `idx` 段当作可选（整改建议里展示"应该长什么样"）。
+fn render_path_opt(chain: &Chain<'_>, idx: usize) -> String {
+    render_path_inner(chain, Some(idx))
+}
+
+fn render_path_inner(chain: &Chain<'_>, force_optional: Option<usize>) -> String {
+    let mut out = String::from(chain.base.name());
+    for (i, seg) in chain.segs.iter().enumerate() {
+        let optional = seg.optional || force_optional == Some(i);
+        let dot = if optional { "?." } else { "." };
+        match seg.kind {
+            SegKind::Field(name) => {
+                out.push_str(dot);
+                out.push_str(name);
+            }
+            SegKind::ConstIndex(k) => {
+                let bracket = if optional { "?.[" } else { "[" };
+                if k.fract() == 0.0 {
+                    out.push_str(&format!("{bracket}{}]", k as i64));
+                } else {
+                    out.push_str(&format!("{bracket}{k}]"));
+                }
+            }
+            SegKind::VarIndex { name, .. } => {
+                let bracket = if optional { "?.[" } else { "[" };
+                out.push_str(&format!("{bracket}{name}]"));
+            }
+        }
+    }
+    out
+}
+
+/// 一条链生成的 accessor 名。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneratedName {
+    /// Rust 函数名
+    pub fn_name: String,
+    /// 对应的 JS 路径（写进 `/// js:` 文档注释）
+    pub js_path: String,
+}
+
+impl GeneratedName {
+    /// Rust 函数名。
+    pub fn fn_name(&self) -> &str {
+        &self.fn_name
+    }
+
+    /// JS 路径。
+    pub fn js_path(&self) -> &str {
+        &self.js_path
+    }
+}
+
+/// 为一批链分配函数名：确定性、相同链去重、冲突自动消解。
+///
+/// 规则（规范 6.3）：
+///
+/// 1. 基本名 = 各段名 `_` 连接（字段转 snake_case，常量下标 `i{k}`，变量下标 `at`）；
+/// 2. 按"段序列"排序后依次发放，排前面的保留基本名；
+/// 3. 后到者追加 `__2`、`__3`…，最多到 `__6`，仍冲突则报 `E_NAME_UNRESOLVED`；
+/// 4. 命中保留字/派生方法名时先加 `_v` 后缀；
+/// 5. 完全相同的链（含可选标记）共享同一个名字。
+///
+/// 输出顺序与输入一致，可安全用于生成 `accessors/<biz>.rs`。
+pub fn assign_names(chains: &[Chain<'_>]) -> Result<Vec<GeneratedName>, Diagnostic> {
+    let mut order: Vec<(String, usize)> = chains
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (chain_key(c), i))
+        .collect();
+    order.sort();
+
+    let mut names: Vec<String> = vec![String::new(); chains.len()];
+    let mut paths: Vec<String> = vec![String::new(); chains.len()];
+    let mut used: Vec<String> = Vec::new();
+
+    let mut start = 0usize;
+    while start < order.len() {
+        let mut end = start + 1;
+        while end < order.len() && order[end].0 == order[start].0 {
+            end += 1;
+        }
+        let idx = order[start].1;
+        let name = fresh_name(
+            chains.get(idx).ok_or_else(|| {
+                Diagnostic::new(Code::NameCollisionUnresolved, "内部错误：链下标越界")
+            })?,
+            &used,
+        )?;
+        let path = render_path(&chains[idx]);
+        used.push(name.clone());
+        for &(_, i) in &order[start..end] {
+            names[i] = name.clone();
+            paths[i] = path.clone();
+        }
+        start = end;
+    }
+
+    Ok(names
+        .into_iter()
+        .zip(paths)
+        .map(|(fn_name, js_path)| GeneratedName { fn_name, js_path })
+        .collect())
+}
+
+/// 去重键：基座 + 每段的形态与可选标记。
+fn chain_key(chain: &Chain<'_>) -> String {
+    let mut out = String::from(chain.base.name());
+    for seg in chain.segs {
+        out.push('|');
+        if seg.optional {
+            out.push('?');
+        }
+        match seg.kind {
+            SegKind::Field(name) => {
+                out.push_str(name);
+            }
+            SegKind::ConstIndex(k) => {
+                out.push('#');
+                out.push_str(&format!("{k}"));
+            }
+            SegKind::VarIndex { name, ty } => {
+                out.push('$');
+                out.push_str(name);
+                out.push(':');
+                out.push_str(ty.key());
+            }
+        }
+    }
+    out
+}
+
+fn fresh_name(chain: &Chain<'_>, used: &[String]) -> Result<String, Diagnostic> {
+    let mut base = base_name(chain);
+    if reserved(&base) {
+        base.push_str("_v");
+    }
+    if !used.iter().any(|u| u == &base) {
+        return Ok(base);
+    }
+    for n in 2..=6u32 {
+        let candidate = format!("{base}__{n}");
+        if !used.iter().any(|u| u == &candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(Diagnostic::new(
+        Code::NameCollisionUnresolved,
+        format!("`{base}` 的命名冲突已消歧到 `__6`，请人工指定函数名"),
+    ))
+}
+
+fn base_name(chain: &Chain<'_>) -> String {
+    if chain.segs.is_empty() {
+        return chain.base.name().to_string();
+    }
+    let mut out = String::new();
+    for (i, seg) in chain.segs.iter().enumerate() {
+        if i > 0 {
+            out.push('_');
+        }
+        match seg.kind {
+            SegKind::Field(name) => out.push_str(&snake(name)),
+            SegKind::ConstIndex(k) if k.fract() == 0.0 && k >= 0.0 => {
+                out.push_str(&format!("i{}", k as u64));
+            }
+            SegKind::ConstIndex(_) => out.push_str("i_invalid"),
+            SegKind::VarIndex { .. } => out.push_str("at"),
+        }
+    }
+    if out.is_empty() || out.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        out.insert_str(0, "f_");
+    }
+    out
+}
+
+/// camelCase → snake_case；非标识符字符折成 `_`（中文/符号字段名不会打断命名）。
+fn snake(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for (i, c) in s.char_indices() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
+/// 保留字与派生方法名：命中就加 `_v`，避免与 `Clone::clone` 之类撞上。
+fn reserved(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        // Rust 关键字
+        "as",
+        "async",
+        "await",
+        "break",
+        "const",
+        "continue",
+        "crate",
+        "dyn",
+        "else",
+        "enum",
+        "extern",
+        "false",
+        "fn",
+        "for",
+        "if",
+        "impl",
+        "in",
+        "let",
+        "loop",
+        "match",
+        "mod",
+        "move",
+        "mut",
+        "pub",
+        "ref",
+        "return",
+        "self",
+        "static",
+        "struct",
+        "super",
+        "trait",
+        "true",
+        "type",
+        "unsafe",
+        "use",
+        "where",
+        "while",
+        "yield",
+        // 派生 trait 方法
+        "clone",
+        "eq",
+        "ne",
+        "cmp",
+        "partial_cmp",
+        "hash",
+        "fmt",
+        "default",
+        // 常见固有方法名
+        "new",
+        "from",
+        "into",
+        "try_from",
+        "borrow",
+        "deref",
+        "index",
+        "get",
+        "iter",
+        "len",
+        "is_empty",
+        "to_string",
+        "serialize",
+        "deserialize",
+    ];
+    RESERVED.contains(&name)
+}
+
+/// 白名单方法（规范 2.5）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WhitelistedMethod {
+    /// `.includes(x)`
+    Includes,
+    /// `.indexOf(x)`
+    IndexOf,
+    /// `.some(x => ...)`
+    Some,
+    /// `.startsWith(x)`
+    StartsWith,
+    /// `.endsWith(x)`
+    EndsWith,
+    /// `.length`（属性，不是调用；这里统一按白名单入口判定）
+    Length,
+}
+
+/// 判定一个方法名是否在白名单内。
+///
+/// 不在白名单的方法应当生成 `E_CHAIN_HAS_CALL`，而不是"尽力翻译"——
+/// 有分配或大小写/本地化语义的方法会同时破坏性能模型与语义模型。
+pub fn whitelisted_method(name: &str) -> Option<WhitelistedMethod> {
+    Some(match name {
+        "includes" => WhitelistedMethod::Includes,
+        "indexOf" => WhitelistedMethod::IndexOf,
+        "some" => WhitelistedMethod::Some,
+        "startsWith" => WhitelistedMethod::StartsWith,
+        "endsWith" => WhitelistedMethod::EndsWith,
+        "length" => WhitelistedMethod::Length,
+        _ => return None,
+    })
+}
+
+/// `Object.<string, T>` 的解析结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapType<'s> {
+    value: &'s str,
+}
+
+impl<'s> MapType<'s> {
+    /// 元素类型原文。
+    pub fn value(&self) -> &'s str {
+        self.value
+    }
+}
+
+/// 从 JSDoc 类型串里识别字典类型（规范 4.3）。
+///
+/// 接受三种等价写法：
+///
+/// - `Object.<string, string>`
+/// - `Object<string, number>`（无空格、无点）
+/// - `{[k: string]: Foo}`
+///
+/// 返回：
+///
+/// - `Ok(None)`：不是字典（键不是 `string`，或根本不是对象类型）；
+/// - `Ok(Some(..))`：字典，元素类型唯一；
+/// - `Err(..)`：字典但元素类型混合（`E_MAP_VALUE_MIXED`）。
+pub fn jsdoc_map(jsdoc: &str) -> Result<Option<MapType<'_>>, Diagnostic> {
+    let t = jsdoc.trim();
+    let t = t
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .map_or(t, str::trim);
+
+    let (key, value) = if let Some(rest) = t
+        .strip_prefix("Object.<")
+        .or_else(|| t.strip_prefix("Object<"))
+    {
+        let rest = rest.strip_suffix('>').unwrap_or(rest);
+        match split_top_level(rest) {
+            Some((k, v)) => (k, v),
+            None => return Ok(None),
+        }
+    } else if let Some(rest) = t.strip_prefix('[') {
+        // `[k: string]: V`
+        let Some((head, tail)) = rest.split_once(']') else {
+            return Ok(None);
+        };
+        let Some((_, key_ty)) = head.split_once(':') else {
+            return Ok(None);
+        };
+        let tail = tail.strip_prefix(':').map_or("", str::trim);
+        (key_ty, tail)
+    } else {
+        return Ok(None);
+    };
+
+    if key.trim() != "string" {
+        return Ok(None);
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if has_top_level_separator(value) {
+        return Err(mixed(value));
+    }
+    Ok(Some(MapType { value }))
+}
+
+fn mixed(value: &str) -> Diagnostic {
+    Diagnostic::new(
+        Code::MapValueMixed,
+        format!("`Object.<string, {value}>` 的元素类型不唯一，`Map<String, T>` 要求单一 T"),
+    )
+    .with_suggestion("拆成两个字段，或把元素类型收窄成具体类型")
+}
+
+/// 在顶层逗号处切分（尊重 `{}`/`[]`/`()`/`<>` 的嵌套）。
+fn split_top_level(s: &str) -> Option<(&str, &str)> {
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices() {
+        match c {
+            '{' | '[' | '(' | '<' => depth += 1,
+            '}' | ']' | ')' | '>' => depth -= 1,
+            ',' if depth == 0 => return Some((&s[..i], &s[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 顶层是否有 `|` 或 `,`（混合类型或元组）。
+fn has_top_level_separator(s: &str) -> bool {
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '{' | '[' | '(' | '<' => depth += 1,
+            '}' | ']' | ')' | '>' => depth -= 1,
+            '|' | ',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `Map` 元素类型文本是否混合（供 `plan` 复用）。
+fn mixed_map_value(value: &str) -> Option<Diagnostic> {
+    if has_top_level_separator(value) {
+        Some(mixed(value))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(name: &'static str, ty: SegType<'static>, optional: bool) -> Segment<'static> {
+        Segment::field(name, ty, optional)
+    }
+
+    #[test]
+    fn present_chain_needs_no_option() {
+        let segs = [
+            seg("status", SegType::Present, false),
+            seg("status_id", SegType::Present, false),
+        ];
+        let c = Chain::item(&segs);
+        let p = plan(&c);
+        assert_eq!(
+            p.steps(),
+            &[Step::Field("status"), Step::Field("status_id")]
+        );
+        assert!(!p.returns_option());
+        assert!(p.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn optional_middle_requires_chain_operator() {
+        let segs = [
+            seg("detail", SegType::Optional, false),
+            seg("info", SegType::Present, false),
+        ];
+        let p = plan(&Chain::item(&segs));
+        assert_eq!(p.diagnostics().len(), 1);
+        assert_eq!(p.diagnostics()[0].code(), Code::NonOptOnOptional);
+        // `?.` 属于"被访问的那一段"，所以错误报在 info 上
+        assert_eq!(p.diagnostics()[0].segment(), Some(1));
+        assert!(
+            p.diagnostics()[0]
+                .suggestion()
+                .is_some_and(|s| s.contains("item.detail?.info"))
+        );
+    }
+
+    #[test]
+    fn optional_middle_with_operator_is_fine() {
+        let segs = [
+            seg("detail", SegType::Optional, false),
+            seg("info", SegType::Present, true),
+        ];
+        let p = plan(&Chain::item(&segs));
+        assert_eq!(p.steps(), &[Step::OptField("detail"), Step::Field("info")]);
+        assert!(p.returns_option());
+        assert!(p.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn optional_leaf_is_allowed_without_operator() {
+        let segs = [seg("code", SegType::Optional, false)];
+        let p = plan(&Chain::item(&segs));
+        assert!(p.returns_option());
+        assert!(p.diagnostics().is_empty(), "叶段可空是正常形态");
+    }
+
+    #[test]
+    fn redundant_operator_is_a_warning() {
+        let segs = [
+            seg("status", SegType::Present, false),
+            seg("status_id", SegType::Present, true),
+        ];
+        let p = plan(&Chain::item(&segs));
+        assert_eq!(p.diagnostics()[0].code(), Code::RedundantOptionalChain);
+        assert_eq!(p.diagnostics()[0].severity(), Severity::Warning);
+        assert!(!p.has_errors());
+    }
+
+    #[test]
+    fn nullable_base_requires_operator_on_first_segment() {
+        let segs = [seg("code", SegType::Present, false)];
+        let p = plan(&Chain::params(true, &segs));
+        assert_eq!(p.diagnostics()[0].code(), Code::NonOptOnOptional);
+        assert!(
+            p.diagnostics()[0]
+                .suggestion()
+                .is_some_and(|s| s.contains("params?.code"))
+        );
+    }
+
+    #[test]
+    fn negative_and_fractional_const_index_fold_to_undefined() {
+        let neg = [Segment::const_index(-1.0, SegType::Present, true)];
+        let p = plan(&Chain::item(&neg));
+        assert!(p.is_constant_undefined());
+        assert!(p.steps().is_empty());
+
+        let frac = [Segment::const_index(1.5, SegType::Present, false)];
+        assert!(plan(&Chain::item(&frac)).is_constant_undefined());
+
+        let ok = [Segment::const_index(3.0, SegType::Present, false)];
+        let p = plan(&Chain::item(&ok));
+        assert_eq!(p.steps(), &[Step::Index(3)]);
+    }
+
+    #[test]
+    fn dynamic_key_on_struct_is_error_but_on_map_is_fine() {
+        let map_segs = [
+            seg("tags", SegType::Map("string"), false),
+            Segment::var_index("k", IndexTy::I64, SegType::Present, false),
+        ];
+        let p = plan(&Chain::item(&map_segs));
+        assert!(p.diagnostics().is_empty());
+        assert_eq!(p.steps()[1], Step::VarIndex(IndexTy::I64));
+
+        let struct_segs = [
+            seg("detail", SegType::Present, false),
+            Segment::var_index("k", IndexTy::I64, SegType::Present, false),
+        ];
+        let p = plan(&Chain::item(&struct_segs));
+        assert_eq!(p.diagnostics()[0].code(), Code::DynamicKeyOnStruct);
+    }
+
+    #[test]
+    fn map_value_mixed_is_reported() {
+        let segs = [
+            seg("m", SegType::Map("string | number"), false),
+            Segment::var_index("k", IndexTy::I64, SegType::Present, false),
+        ];
+        let p = plan(&Chain::item(&segs));
+        assert_eq!(p.diagnostics()[0].code(), Code::MapValueMixed);
+    }
+
+    #[test]
+    fn names_are_deterministic_and_deduped() {
+        let a1 = [
+            seg("a", SegType::Present, false),
+            seg("b", SegType::Present, false),
+        ];
+        let a2 = [seg("a_b", SegType::Present, false)];
+        let dup = [
+            seg("a", SegType::Present, false),
+            seg("b", SegType::Present, false),
+        ];
+        let chains = [Chain::item(&a1), Chain::item(&a2), Chain::item(&dup)];
+        let names = assign_names(&chains).unwrap();
+        // 排序按段序列字典序，单段 `a_b` 先拿到基本名
+        assert_eq!(names[1].fn_name(), "a_b");
+        assert_eq!(names[0].fn_name(), "a_b__2");
+        // 完全相同的链共享一个函数
+        assert_eq!(names[2].fn_name(), names[0].fn_name());
+        assert_eq!(names[0].js_path(), "item.a.b");
+    }
+
+    #[test]
+    fn reserved_names_get_suffix() {
+        let segs = [seg("type", SegType::Present, false)];
+        let names = assign_names(&[Chain::item(&segs)]).unwrap();
+        assert_eq!(names[0].fn_name(), "type_v");
+
+        let clone_segs = [seg("clone", SegType::Present, false)];
+        let names = assign_names(&[Chain::item(&clone_segs)]).unwrap();
+        assert_eq!(names[0].fn_name(), "clone_v");
+    }
+
+    #[test]
+    fn camel_case_becomes_snake() {
+        let segs = [seg("orderProductName", SegType::Present, false)];
+        let names = assign_names(&[Chain::item(&segs)]).unwrap();
+        assert_eq!(names[0].fn_name(), "order_product_name");
+    }
+
+    #[test]
+    fn var_index_is_named_at() {
+        let segs = [Segment::var_index(
+            "i",
+            IndexTy::I64,
+            SegType::Present,
+            false,
+        )];
+        let names = assign_names(&[Chain::item(&segs)]).unwrap();
+        assert_eq!(names[0].fn_name(), "at");
+        assert_eq!(names[0].js_path(), "item[i]");
+    }
+
+    #[test]
+    fn jsdoc_map_forms() {
+        assert_eq!(
+            jsdoc_map("Object.<string, string>")
+                .unwrap()
+                .map(|m| m.value()),
+            Some("string")
+        );
+        assert_eq!(
+            jsdoc_map("{Object<string, number>}")
+                .unwrap()
+                .map(|m| m.value()),
+            Some("number")
+        );
+        assert_eq!(
+            jsdoc_map("{[k: string]: Foo}").unwrap().map(|m| m.value()),
+            Some("Foo")
+        );
+        // 键不是 string：不当作字典
+        assert!(jsdoc_map("Object.<number, string>").unwrap().is_none());
+        // 元素类型混合：报错
+        let e = jsdoc_map("Object.<string, string|number>").unwrap_err();
+        assert_eq!(e.code(), Code::MapValueMixed);
+        // 嵌套的逗号不算混合
+        assert_eq!(
+            jsdoc_map("Object.<string, {a: number, b: string}>")
+                .unwrap()
+                .map(|m| m.value()),
+            Some("{a: number, b: string}")
+        );
+    }
+
+    #[test]
+    fn whitelist_entries() {
+        assert_eq!(
+            whitelisted_method("includes"),
+            Some(WhitelistedMethod::Includes)
+        );
+        assert_eq!(whitelisted_method("toLowerCase"), None);
+        // 未知方法调用应报 E_CHAIN_HAS_CALL
+        assert_eq!(Code::ChainHasCall.as_str(), "E_CHAIN_HAS_CALL");
+    }
+
+    #[test]
+    fn render_path_marks_optional_segments() {
+        let segs = [
+            seg("detail", SegType::Optional, false),
+            Segment::const_index(0.0, SegType::Present, true),
+            seg("name", SegType::Present, false),
+        ];
+        assert_eq!(render_path(&Chain::item(&segs)), "item.detail?.[0].name");
+    }
+}

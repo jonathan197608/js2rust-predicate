@@ -36,7 +36,20 @@
 - `M4` 适配示例 `examples/serde_json_adapter.rs`：两种数据源收敛为 `enum AnyVal` + 协变 impl，可直接照搬到调用方。
 - 测试：28 条（语义层 12 + 集成 16），含可选链短路、缺失键、`!= null`、UTF-16 长度、类型敏感相等。
 
-### Fixed（代码审计）
+### Added（编译期检查 API）
+
+- `chain` 模块：把《定型 struct 链式访问翻译规范》的检查逻辑做成可复用 API——
+  段序列（`Base`/`Segment`/`SegKind`/`SegType`/`IndexTy`）→ `plan` 生成计划与诊断，
+  `assign_names` 确定性命名（去重 + `__2` 消歧 + `_v` 保留字），`jsdoc_map` 解析
+  `Object.<string, T>`，`whitelisted_method` 判定五个白名单方法。
+  `Step` 语义为"这一段取到什么值"（`Field`/`OptField`/`Index`/`VarIndex`），
+  `?` 由下一步按 `Step::is_option()` 记账。
+- `nulls` 模块：词法器级空值判别扫描（`=== null`/`=== undefined`/`typeof … === "undefined"`/`void 0`），
+  合并模型下报 `E_NULL_STRICT`；字符串字面量与注释不会误判。
+- 测试：`tests/chain_api.rs` 8 条（外部视角）+ `chain`/`nulls` 模块内 19 条，
+  总数 36 → 87；`examples/chain_check.rs` 演示 codegen 侧的完整调用链。
+
+### Fixed（第二轮代码审计）
 
 - **槽位越界不再 panic**：求值器里所有槽位读写改走 `get`/`get_mut`，越界返回 `Runtime`。
 - **模板插值不能绕过上限**：`${...}` 的子解析器继承主解析器的深度与节点预算，
@@ -51,6 +64,19 @@
   形状不符改报 `Type`，`Runtime` 只留给"复刻 JS TypeError"的空基座解引用。
 - 清理残余 panic 点：`lexer` 两处 `unwrap`、`compile` 两处 `unreachable!`、
   `parser` 的记号下标直取；`Error::shift` 改用 `saturating_add`。
+
+### Fixed（第二轮代码审计）
+
+- `.some` 回调参数不再污染外层绑定：参数查找改反向（内层优先），解析完回退作用域栈；
+  此前 `const x = ...; list.some(x => ...)` 会命中错误的槽位，`some(x => x === 1)` 与 JS 相反。
+- 重复 `const`/`let` 声明改报 `Syntax`（`var` 仍允许，后者遮蔽前者），不再静默取第一条。
+- 非容器取 `.length` 返回 `undefined`（对齐 JS），不再报 `Type`。
+- 字符串比较改用 UTF-16 码元序（ASCII 走字节序快路径），修掉增补平面字符与 Rust 码点序的偏差。
+- `parseInt(Infinity)` 给 `NaN`；`Number("0x10")`/`0o`/`0b`/`Infinity` 按 JS 转换，
+  且不再误收 Rust 的 `inf`/`nan`。
+- `NumSorted` 集合补 `±0` 互通；`[].includes(x)` 编译通过并返回 `false`；
+  `item.list?.[0]` 支持（`f?.()` 仍明确报"不支持可选调用"）。
+- 数组的字符串键：`arr["length"]` 取长度、规范数字串当下标、`"01"` 等视为键缺失。
 
 ### Changed
 

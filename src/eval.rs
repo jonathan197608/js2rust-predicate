@@ -159,7 +159,8 @@ fn eval_node<'a, D: Data<'a>>(
                 Val::Arr(d) => Ok(Val::Num(d.len() as f64)),
                 Val::Undefined | Val::Null if *optional => Ok(Val::Undefined),
                 Val::Undefined | Val::Null => Err(runtime("读取 null/undefined 的 `.length`")),
-                _ => Err(type_err("`.length` 只能用于数组或字符串")),
+                // 对象、数字、布尔在 JS 里没有自有 `length`，取到的是 undefined（不是抛错）
+                Val::Obj(_) | Val::EmptyObj | Val::Num(_) | Val::Bool(_) => Ok(Val::Undefined),
             }
         }
         Node::Index {
@@ -217,9 +218,9 @@ fn eval_node<'a, D: Data<'a>>(
             let v = eval_node(inner, cx, slots)?;
             let n = match v {
                 Val::Str(s) => semantics::parse_int(s),
-                Val::Num(n) => n.trunc(),
+                // JS 先字符串化再取数字前缀：`parseInt(1.9)` → 1，`parseInt(Infinity)` → NaN
+                Val::Num(n) if n.is_finite() => n.trunc(),
                 // JS `parseInt(true)` 先转字符串 "true" 再取数字前缀，得到 NaN
-                Val::Bool(_) => f64::NAN,
                 _ => f64::NAN,
             };
             Ok(Val::Num(n))
@@ -343,6 +344,16 @@ fn index_into<'a, D: Data<'a>>(
             Ok(d.at(n as usize).map_or(Val::Undefined, val_of))
         }
         (Val::Obj(d), Val::Str(s)) => Ok(d.get(s).map_or(Val::Undefined, val_of)),
+        // 数组上的字符串键：`"length"` 是元属性，规范数字串是下标，其余是普通属性（undefined）
+        (Val::Arr(d), Val::Str(s)) => {
+            if s == "length" {
+                return Ok(Val::Num(d.len() as f64));
+            }
+            match canonical_index(s) {
+                Some(k) => Ok(d.at(k).map_or(Val::Undefined, val_of)),
+                None => Ok(Val::Undefined),
+            }
+        }
         (Val::Str(s), Val::Num(n)) => {
             if n < 0.0 || n.fract() != 0.0 {
                 return Ok(Val::Undefined);
@@ -355,6 +366,19 @@ fn index_into<'a, D: Data<'a>>(
         (Val::Obj(_), _) => Err(type_err("对象下标必须是字符串")),
         _ => Ok(Val::Undefined),
     }
+}
+
+/// 数组的规范数字键：`"0"`/`"12"` 是下标，`"01"`/`"+1"`/`"-1"`/`"a"` 不是
+/// （后者在数组上只是普通属性，取到 undefined）。
+fn canonical_index(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if b.is_empty() || !b[0].is_ascii_digit() {
+        return None;
+    }
+    if b.len() > 1 && b[0] == b'0' {
+        return None;
+    }
+    s.parse::<usize>().ok()
 }
 
 fn utf16_char_at(s: &str, idx: usize) -> Option<&str> {

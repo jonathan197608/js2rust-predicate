@@ -448,8 +448,9 @@ fn plain_from_scientific(mant: &str, exp: i32) -> String {
 
 /// 字面量数组 → 常量集合。元素必须同类型（全字符串或全数字）。
 fn const_set(items: &[Expr]) -> Result<ConstSet, Error> {
+    // `[].includes(x)` 恒为 false：给一个空集，`hay` 照常求值（JS 也会先求右侧）
     if items.is_empty() {
-        return Err(unsupported("空数组字面量只能用于 `.includes`"));
+        return Ok(ConstSet::from_strs(Vec::new()));
     }
     if items.iter().all(|it| matches!(it, Expr::Str(_))) {
         let mut strs = Vec::with_capacity(items.len());
