@@ -54,13 +54,13 @@ impl Hasher for FxHasher {
     }
 
     #[inline]
-    fn write_u64(&mut self, n: u64) {
-        self.add(n);
+    fn write_u32(&mut self, n: u32) {
+        self.add(u64::from(n));
     }
 
     #[inline]
-    fn write_u32(&mut self, n: u32) {
-        self.add(u64::from(n));
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
     }
 
     #[inline]
@@ -160,7 +160,7 @@ impl ConstSet {
 /// 整数集合走 `i64` 比较而不是 `f64` 比较，避免大整数上 `f64` 精度丢失
 /// （编号类字段经常是十位以上的数字，`f64` 存不下精确值）。
 fn int_of(n: f64) -> Option<i64> {
-    if n.is_finite() && n.fract() == 0.0 && n >= -(2f64.powi(63)) && n < 2f64.powi(63) {
+    if n.is_finite() && n.fract() == 0.0 && n >= -2f64.powi(63) && n < 2f64.powi(63) {
         Some(n as i64)
     } else {
         None
