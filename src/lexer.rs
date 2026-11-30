@@ -152,51 +152,18 @@ impl<'a> Lexer<'a> {
     fn next_tok(&mut self) -> Result<Tok<'a>, Error> {
         let start = self.pos;
         let b = self.peek_byte().unwrap();
+
+        // 单字符记号查表：标点与单字符运算符共 15 种，原先各占一个分支
+        if let Some(tok) = punct_tok(b).or_else(|| single_op(b).map(Tok::Op)) {
+            self.pos += 1;
+            return Ok(tok);
+        }
+
         match b {
             b'0'..=b'9' => self.number(),
             b'\'' | b'"' => self.string(),
             b'`' => self.template(),
             b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => Ok(self.ident()),
-            b'(' => {
-                self.pos += 1;
-                Ok(Tok::LParen)
-            }
-            b')' => {
-                self.pos += 1;
-                Ok(Tok::RParen)
-            }
-            b'[' => {
-                self.pos += 1;
-                Ok(Tok::LBracket)
-            }
-            b']' => {
-                self.pos += 1;
-                Ok(Tok::RBracket)
-            }
-            b'{' => {
-                self.pos += 1;
-                Ok(Tok::LBrace)
-            }
-            b'}' => {
-                self.pos += 1;
-                Ok(Tok::RBrace)
-            }
-            b',' => {
-                self.pos += 1;
-                Ok(Tok::Comma)
-            }
-            b';' => {
-                self.pos += 1;
-                Ok(Tok::Semi)
-            }
-            b':' => {
-                self.pos += 1;
-                Ok(Tok::Colon)
-            }
-            b'.' => {
-                self.pos += 1;
-                Ok(Tok::Dot)
-            }
             b'?' => {
                 if self.peek_at(1) == Some(b'.') {
                     self.pos += 2;
@@ -209,97 +176,75 @@ impl<'a> Lexer<'a> {
                     ))
                 }
             }
-            b'!' => {
-                if self.peek_at(1) == Some(b'=') {
-                    if self.peek_at(2) == Some(b'=') {
-                        self.pos += 3;
-                        Ok(Tok::Op(Op::Ne3))
-                    } else {
-                        self.pos += 2;
-                        Ok(Tok::Op(Op::Ne2))
-                    }
-                } else {
-                    self.pos += 1;
-                    Ok(Tok::Bang)
-                }
-            }
-            b'=' => {
-                if self.peek_at(1) == Some(b'=') {
-                    if self.peek_at(2) == Some(b'=') {
-                        self.pos += 3;
-                        Ok(Tok::Op(Op::Eq3))
-                    } else {
-                        self.pos += 2;
-                        Ok(Tok::Op(Op::Eq2))
-                    }
-                } else if self.peek_at(1) == Some(b'>') {
-                    self.pos += 2;
-                    Ok(Tok::Arrow)
-                } else {
-                    self.pos += 1;
-                    Ok(Tok::Op(Op::Assign))
-                }
-            }
-            b'<' => {
-                if self.peek_at(1) == Some(b'=') {
-                    self.pos += 2;
-                    Ok(Tok::Op(Op::Le))
-                } else {
-                    self.pos += 1;
-                    Ok(Tok::Op(Op::Lt))
-                }
-            }
-            b'>' => {
-                if self.peek_at(1) == Some(b'=') {
-                    self.pos += 2;
-                    Ok(Tok::Op(Op::Ge))
-                } else {
-                    self.pos += 1;
-                    Ok(Tok::Op(Op::Gt))
-                }
-            }
-            b'&' => {
-                if self.peek_at(1) == Some(b'&') {
-                    self.pos += 2;
-                    Ok(Tok::Op(Op::AndAnd))
-                } else {
-                    Err(Self::err(ErrorKind::Syntax, start, "位运算 `&` 不支持"))
-                }
-            }
-            b'|' => {
-                if self.peek_at(1) == Some(b'|') {
-                    self.pos += 2;
-                    Ok(Tok::Op(Op::OrOr))
-                } else {
-                    Err(Self::err(ErrorKind::Syntax, start, "位运算 `|` 不支持"))
-                }
-            }
-            b'+' => {
-                self.pos += 1;
-                Ok(Tok::Op(Op::Plus))
-            }
-            b'-' => {
-                self.pos += 1;
-                Ok(Tok::Op(Op::Minus))
-            }
-            b'*' => {
-                self.pos += 1;
-                Ok(Tok::Op(Op::Star))
-            }
-            b'/' => {
-                self.pos += 1;
-                Ok(Tok::Op(Op::Slash))
-            }
-            b'%' => {
-                self.pos += 1;
-                Ok(Tok::Op(Op::Percent))
-            }
+            b'!' | b'=' => Ok(self.eq_family(b)),
+            b'<' | b'>' => Ok(self.rel_family(b)),
+            b'&' | b'|' => self.logical_family(b, start),
             other => Err(Self::err(
                 ErrorKind::Unsupported,
                 start,
                 &format!("不支持的字符 `{other}`"),
             )),
         }
+    }
+
+    /// `!` / `=` 家族：`!=` `!==` `==` `===` `=>` `=`，以及单独的 `!`。
+    ///
+    /// 两族的共同形状是"看后一位是否 `=`，再看后两位是否 `=`"，只在
+    /// 双/三字符对应的运算符与"单字符回退是什么"上不同。
+    fn eq_family(&mut self, b: u8) -> Tok<'a> {
+        let (two, three, lone) = if b == b'!' {
+            (Tok::Op(Op::Ne2), Tok::Op(Op::Ne3), Tok::Bang)
+        } else {
+            (Tok::Op(Op::Eq2), Tok::Op(Op::Eq3), Tok::Op(Op::Assign))
+        };
+        match (self.peek_at(1), self.peek_at(2)) {
+            (Some(b'='), Some(b'=')) => {
+                self.pos += 3;
+                three
+            }
+            (Some(b'='), _) => {
+                self.pos += 2;
+                two
+            }
+            // `=>` 只属于 `=` 一族
+            (Some(b'>'), _) if b == b'=' => {
+                self.pos += 2;
+                Tok::Arrow
+            }
+            _ => {
+                self.pos += 1;
+                lone
+            }
+        }
+    }
+
+    /// `<` / `>` 家族：带 `=` 时是 `<=` / `>=`，否则单字符。
+    fn rel_family(&mut self, b: u8) -> Tok<'a> {
+        let (two, one) = if b == b'<' {
+            (Op::Le, Op::Lt)
+        } else {
+            (Op::Ge, Op::Gt)
+        };
+        if self.peek_at(1) == Some(b'=') {
+            self.pos += 2;
+            Tok::Op(two)
+        } else {
+            self.pos += 1;
+            Tok::Op(one)
+        }
+    }
+
+    /// `&&` / `||`：成对才是合法运算符，单个是位运算，直接拒绝。
+    fn logical_family(&mut self, b: u8, start: usize) -> Result<Tok<'a>, Error> {
+        if self.peek_at(1) == Some(b) {
+            self.pos += 2;
+            return Ok(Tok::Op(if b == b'&' { Op::AndAnd } else { Op::OrOr }));
+        }
+        Err(Self::err(
+            ErrorKind::Syntax,
+            start,
+            &format!("位运算 `{}` 不支持", b as char),
+        ))
     }
 
     fn ident(&mut self) -> Tok<'a> {
@@ -380,11 +325,7 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
         let raw = &self.src[start + 1..self.pos - 1];
-        if escaped {
-            Ok(Tok::Str(Cow::Owned(decode_escapes(raw, start)?)))
-        } else {
-            Ok(Tok::Str(Cow::Borrowed(raw)))
-        }
+        Ok(Tok::Str(lit(raw, start, escaped)?))
     }
 
     fn template(&mut self) -> Result<Tok<'a>, Error> {
@@ -471,13 +412,48 @@ fn push_literal<'a>(
     if raw.is_empty() {
         return Ok(());
     }
-    let text = if escaped {
-        Cow::Owned(decode_escapes(raw, start)?)
-    } else {
-        Cow::Borrowed(raw)
-    };
-    segs.push(Seg::Lit(text));
+    segs.push(Seg::Lit(lit(raw, start, escaped)?));
     Ok(())
+}
+
+/// 字面片段：有转义就解码成自有字符串，否则直接借用源码切片。
+///
+/// 字符串字面量与模板片段共用这一处，避免"解码 / 借用"的分叉写两遍。
+fn lit<'a>(raw: &'a str, offset: usize, escaped: bool) -> Result<Cow<'a, str>, Error> {
+    if escaped {
+        Ok(Cow::Owned(decode_escapes(raw, offset)?))
+    } else {
+        Ok(Cow::Borrowed(raw))
+    }
+}
+
+/// 单字符标点。
+fn punct_tok<'a>(b: u8) -> Option<Tok<'a>> {
+    Some(match b {
+        b'(' => Tok::LParen,
+        b')' => Tok::RParen,
+        b'[' => Tok::LBracket,
+        b']' => Tok::RBracket,
+        b'{' => Tok::LBrace,
+        b'}' => Tok::RBrace,
+        b',' => Tok::Comma,
+        b';' => Tok::Semi,
+        b':' => Tok::Colon,
+        b'.' => Tok::Dot,
+        _ => return None,
+    })
+}
+
+/// 单字符运算符。
+fn single_op(b: u8) -> Option<Op> {
+    Some(match b {
+        b'+' => Op::Plus,
+        b'-' => Op::Minus,
+        b'*' => Op::Star,
+        b'/' => Op::Slash,
+        b'%' => Op::Percent,
+        _ => return None,
+    })
 }
 
 /// 解码字符串/模板里的转义序列。
