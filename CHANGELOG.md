@@ -19,16 +19,25 @@
   `const/let/var` 多语句、`.some(x => expr)` 回调、`Array.isArray`、`parseInt`；
   契约外语法（正则、循环、函数、`new`、`Date`/`Math`、`typeof`、`map/filter/reduce`、对象字面量、
   `instanceof`/`in`、三元、赋值、算术）全部在编译期报错并带源码偏移；节点数上限 1024、嵌套 32、槽位 16。
-- 编译器：路径预绑定（`item.myself.code` → 段列表）、字面量数组特化（`[...].includes(x)` → 预建切片）、
+- 编译器：路径预绑定（`item.myself.code` → 段列表）、字面量数组特化（`[...].includes(x)` → 预建常量表）、
   常量折叠（`!true`、`true && x`、常量 `===`）、模板常量拼接。
 - 求值器：`Program::eval(&'a self, row, params)`，零分配、无虚表；`&&`/`||` 返回操作数、
   `?.` 短路、`==`/`===`/关系比较、`.length`（UTF-16 码元）、`.includes`/`.indexOf`/`.some`、
   `parseInt`/`Array.isArray`，线性槽位数组承载 `const` 绑定。
-- 示例 `examples/bench.rs`：冒烟基准，200k 行 / 4 条子句实测 **189 ns/行**，`compile` 稳态 **2.2 µs/次**。
+- `M4` 字面量数组两档常量表（`src/set.rs`）：元素支持**字符串与数字**（同类型），≤31 元素编译期排序 + 二分，
+  ≥32 元素转哈希（自实现 FxHasher，绕开 SipHash）；整数走 `i64` 比较，避免十位以上数字的 `f64` 精度问题。
+  唯一判等语义：类型敏感严格相等（`[22].includes("22")` 为 false）。
+- `M4` 分层基准 `examples/bench.rs`：4 子句混合 **160–190 ns/行**、单 `.includes`（3/25/40 元素）**22–34 ns/行**，
+  计数 allocator 实测 200k 行**热路径 0 次分配**。
+- `M4` 适配示例 `examples/serde_json_adapter.rs`：两种数据源收敛为 `enum AnyVal` + 协变 impl，可直接照搬到调用方。
 - 测试：28 条（语义层 12 + 集成 16），含可选链短路、缺失键、`!= null`、UTF-16 长度、类型敏感相等。
 
 ### Notes
 
-- 模板字面量目前只支持常量片段；运行期片段（`` `code_${item.id}` ``）回 `Unsupported`，M4 补 arena。
-- 字面量数组用线性比较而非 `HashSet`（语料中这类数组通常 2–6 个元素，比 SipHash 快）。
+- 模板字面量只支持常量片段，运行期片段（`` `code_${item.id}` ``）回 `Unsupported`——**不做 arena 补丁**：
+  实测 124 条业务语料里表达式内 0 处真模板，动态拼接应在调用方静态化（值搬 `params`）。
+- 字面量数组**不做**「展开成 N 个 `x === "a" || x === "b"`」：展开会把被比较的路径求值 N 次，
+  而 `item.status.status_id` 这类多段路径每段的键比较都不便宜。判据是「1 次路径 + N 次值比较」优于「N 次路径」。
+- 阈值 32 来自 `N·log₂N` 与 SipHash/FxHash 的固定开销估算，未做系统性扫描；语料中最大数组 25 元素，
+  因此二分档是当前唯一被真实覆盖的路径。
 - `Data<'a>` 与 `eval(&'a self)` 是为零分配借用字符串而加的生命周期，适配器需写成协变态 `impl<'a, 'x: 'a>`。

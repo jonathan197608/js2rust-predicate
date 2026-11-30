@@ -15,7 +15,8 @@ include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]
 # 空：运行时零依赖
 
 [dev-dependencies]
-# M4 基准与适配示例再引入 serde_json / criterion
+# 只用于适配示例（examples/serde_json_adapter.rs），不进运行时依赖
+serde_json = "1"
 
 [workspace]
 members = [".", "audit"]

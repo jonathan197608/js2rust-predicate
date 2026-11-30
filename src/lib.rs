@@ -22,6 +22,7 @@ mod eval;
 mod lexer;
 mod parser;
 mod semantics;
+mod set;
 mod value;
 
 pub use compile::{Program, compile};

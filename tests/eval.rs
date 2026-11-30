@@ -319,3 +319,68 @@ fn template_with_const_parts() {
     let err = compile("`code_${item.id}` === item.code").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Unsupported);
 }
+
+#[test]
+fn numeric_literal_array_includes() {
+    // 语料形态：状态码集合判断（真实语料最长 25 个数字，见实施方案 1.4）
+    let p = compile(
+        "[22,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,58,60,62,64,66,68,70,72]\
+         .includes(item.status.status_id)",
+    )
+    .unwrap();
+
+    let hits = [("status_id", Json::Num(30.0))];
+    let st = obj(&hits);
+    let kv = [("status", st)];
+    assert!(p.eval(obj(&kv), None).unwrap());
+
+    let miss = [("status_id", Json::Num(31.0))];
+    let st2 = obj(&miss);
+    let kv2 = [("status", st2)];
+    assert!(!p.eval(obj(&kv2), None).unwrap());
+
+    // 类型敏感：字符串 "30" 不等于数字 30
+    let str_hit = [("status_id", Json::Str("30"))];
+    let st3 = obj(&str_hit);
+    let kv3 = [("status", st3)];
+    assert!(!p.eval(obj(&kv3), None).unwrap());
+}
+
+#[test]
+fn numeric_array_negation_and_dynamic_base() {
+    let p = compile("![0,1,2].includes(item.status.status_id)").unwrap();
+    let s2 = [("status_id", Json::Num(2.0))];
+    let st = obj(&s2);
+    let kv = [("status", st)];
+    assert!(!p.eval(obj(&kv), None).unwrap());
+
+    let s9 = [("status_id", Json::Num(9.0))];
+    let st2 = obj(&s9);
+    let kv2 = [("status", st2)];
+    assert!(p.eval(obj(&kv2), None).unwrap());
+}
+
+#[test]
+fn large_literal_array_uses_hash_tier() {
+    // ≥32 元素走哈希档；构造 40 个编码
+    let mut src = String::from("[");
+    for i in 0..40 {
+        if i > 0 {
+            src.push(',');
+        }
+        src.push_str(&format!("\"K{i}\""));
+    }
+    src.push_str("].includes(item.code)");
+    let p = compile(&src).unwrap();
+
+    let hit = [("code", Json::Str("K39"))];
+    assert!(p.eval(obj(&hit), None).unwrap());
+    let miss = [("code", Json::Str("K40"))];
+    assert!(!p.eval(obj(&miss), None).unwrap());
+}
+
+#[test]
+fn mixed_literal_array_is_rejected() {
+    let err = compile("[\"a\",1].includes(item.code)").unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+}

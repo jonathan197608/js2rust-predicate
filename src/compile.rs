@@ -3,7 +3,7 @@
 //! 编译期做的事：
 //!
 //! 1. **路径预绑定**：`item.myself.code` 折成 `[item, "myself", "code"]`，求值不再切字符串；
-//! 2. **字面量数组特化**：`["a","b"].includes(x)` → 预建的字符串切片，逐元素 `===`；
+//! 2. **字面量数组特化**：`["a","b"].includes(x)` → 编译期排序常量表（≤31 元素二分、≥32 哈希）；
 //! 3. **常量折叠**：`!true`、`true && x` 之类直接折掉；
 //! 4. **模板字面量**：仅当全部片段为常量时折叠为常量字符串（运行期拼接会在 M4 用 arena 补上）。
 //!
@@ -14,6 +14,7 @@
 use crate::ast::{BinOp, Binding, Expr, Global, Method, Program as Ast};
 use crate::error::{Error, ErrorKind};
 use crate::parser;
+use crate::set::ConstSet;
 
 /// 编译期常量。
 #[derive(Clone, Debug)]
@@ -111,10 +112,7 @@ pub(crate) enum Node {
         arg: Box<Node>,
     },
     /// 字面量数组上的 `.includes`
-    ConstIncludes {
-        set: Box<[Box<str>]>,
-        hay: Box<Node>,
-    },
+    ConstIncludes { set: ConstSet, hay: Box<Node> },
     /// `.some(x => expr)`
     Some {
         base: Box<Node>,
@@ -237,15 +235,8 @@ fn build(e: &Expr) -> Result<Node, Error> {
             // 字面量数组特化：`["a","b"].includes(x)`
             if matches!(method, Method::Includes) {
                 if let Expr::Array(items) = &**base {
-                    let mut set = Vec::with_capacity(items.len());
-                    for it in items {
-                        match it {
-                            Expr::Str(s) => set.push(s.as_str().into()),
-                            _ => return Err(unsupported("字面量数组只能放字符串")),
-                        }
-                    }
                     return Ok(Node::ConstIncludes {
-                        set: set.into_boxed_slice(),
+                        set: const_set(items)?,
                         hay: Box::new(build(arg)?),
                     });
                 }
@@ -434,4 +425,35 @@ pub(crate) fn format_num(n: f64) -> String {
         return format!("{}", n as i64);
     }
     format!("{n}")
+}
+
+/// 字面量数组 → 常量集合。元素必须同类型（全字符串或全数字）。
+fn const_set(items: &[Expr]) -> Result<ConstSet, Error> {
+    if items.is_empty() {
+        return Err(unsupported("空数组字面量只能用于 `.includes`"));
+    }
+    if items.iter().all(|it| matches!(it, Expr::Str(_))) {
+        let mut strs = Vec::with_capacity(items.len());
+        for it in items {
+            let Expr::Str(v) = it else { unreachable!() };
+            strs.push(v.as_str().into());
+        }
+        return Ok(ConstSet::from_strs(strs));
+    }
+    if items.iter().all(|it| matches!(it, Expr::Num(_))) {
+        let mut ints = Vec::with_capacity(items.len());
+        let mut nums = Vec::with_capacity(items.len());
+        for it in items {
+            let Expr::Num(n) = it else { unreachable!() };
+            if n.fract() == 0.0 {
+                ints.push(*n as i64);
+            }
+            nums.push(*n);
+        }
+        if ints.len() == items.len() {
+            return Ok(ConstSet::from_ints(ints));
+        }
+        return Ok(ConstSet::from_nums(nums));
+    }
+    Err(unsupported("字面量数组元素必须同类型（全字符串或全数字）"))
 }

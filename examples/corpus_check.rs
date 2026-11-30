@@ -26,7 +26,10 @@ fn main() {
             Err(e) => {
                 let label = format!("{:?}｜{}", e.kind(), e);
                 fail.entry(label).or_default().push(
-                    path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
                 );
             }
         }
@@ -36,6 +39,9 @@ fn main() {
     println!("总计 {total} 条：通过 {ok}，失败 {}", total - ok);
     for (label, files) in &fail {
         println!("\n[{} 条] {label}", files.len());
-        println!("    例: {}", files.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
+        println!(
+            "    例: {}",
+            files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+        );
     }
 }

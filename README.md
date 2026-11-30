@@ -90,8 +90,9 @@ impl<'a, 'x: 'a> Data<'a> for AnyVal<'x> { /* ... */ }
 | 逻辑 | `&&` `\|\|` `!` |
 | 语句 | `const`/`let`/`var x = expr;` 多条，末条表达式为结果 |
 | 调用白名单 | `.includes(x)`、`.some(c => expr)`、`.indexOf(x)`、`Array.isArray(x)`、`parseInt(x)` |
+| 数组字面量 | 元素为字符串或数字（同类型），只能作为 `.includes` 的接收者 |
 | 属性 | `.length` |
-| 模板字面量 | 反引号 + `${expr}`；**当前仅支持常量片段**（运行期拼接待 M4 用 arena 补上，非常量片段回 `Unsupported`） |
+| 模板字面量 | 反引号 + `${expr}`；**仅支持常量片段**，非常量片段回 `Unsupported`（语料里表达式内没有真模板，动态拼接应在调用方静态化） |
 
 **明确不支持**，编译期返回 `ErrorKind::Unsupported` 并给 `offset`：
 
@@ -138,16 +139,19 @@ impl<'a, 'x: 'a> Data<'a> for AnyVal<'x> { /* ... */ }
 
 | 项 | 实测 |
 |---|---|
-| 单行求值 | **189 ns/行** |
-| `compile` 稳态 | **2.2 µs/次**（121 条表达式启动预热 ≈ 0.27 ms） |
+| 4 子句混合谓词 | **160–190 ns/行** |
+| 单个 `.includes`（3 / 25 / 40 元素） | **22–34 ns/行** |
+| 热路径堆分配 | **0 次**（200k 行，计数 allocator 实测） |
+| `compile` 稳态 | **2.2 µs/次**（121 条表达式启动预热 ≈ 0.2 ms） |
 
-M4 会换成 criterion，并用计数 allocator 验证"求值零堆分配"。
+基准用标准库自带的程序（`examples/bench.rs`）而非 criterion——本 crate 的
+dev-dependencies 只有 `serde_json`，只为适配示例服务，不进运行时。
 
 关键点：
 
 1. 编译一次，按行只做求值与树遍历；
 2. `enum Node` + `match`，不用 `Box<dyn Fn>`（后者 2–5 ns/节点且无法内联）；
-3. 常量折叠、路径预绑定、字面量数组预建 `HashSet`；
+3. 常量折叠、路径预绑定、字面量数组预建常量表（≤31 元素排序二分、≥32 哈希）；
 4. 求值零分配：字符串借用、绑定进固定槽位数组。
 
 ## 审计
@@ -164,7 +168,7 @@ M4 会换成 criterion，并用计数 allocator 验证"求值零堆分配"。
 | M1 | 值模型 `Kind`/`Data`、`Error`、语义层 + 单测 | 完成 |
 | M2 | lexer + Pratt parser + 语法契约（支持/拒绝两类各一组测试） | 完成 |
 | M3 | 编译期优化（常量折叠/路径预绑定/字面量数组特化）+ `Program::eval` | 完成 |
-| M4 | criterion 基准、零分配计数、`examples/serde_json_adapter.rs` | 进行中（冒烟基准已有） |
+| M4 | 数字字面量数组、两档常量表、分层基准、零分配计数、`examples/serde_json_adapter.rs` | 完成 |
 | M5 | 审计闭环（业务语料零差异） | 待做 |
 | M6 | 发布 crates.io | 待做 |
 

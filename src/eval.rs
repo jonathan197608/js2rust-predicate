@@ -12,6 +12,7 @@ use crate::ast::Method;
 use crate::compile::{ConstVal, Node, PathBase, PathSeg, Program, RelOp, format_num};
 use crate::error::{Error, ErrorKind};
 use crate::semantics;
+use crate::set::Probe;
 use crate::value::{Data, Kind, Val};
 
 /// 与解析器的槽位上限保持一致。
@@ -143,10 +144,12 @@ fn eval_node<'a, D: Data<'a>>(
         }
         Node::ConstIncludes { set, hay } => {
             let v = eval_node(hay, cx, slots)?;
-            match to_js_string(&v) {
-                Some(s) => Ok(Val::Bool(set.iter().any(|x| &**x == s.as_ref()))),
-                None => Ok(Val::Bool(false)),
-            }
+            let probe = match v {
+                Val::Str(s) => Probe::Str(s),
+                Val::Num(n) => Probe::Num(n),
+                _ => Probe::Other,
+            };
+            Ok(Val::Bool(set.contains(probe)))
         }
         Node::Some {
             base,
