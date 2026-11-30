@@ -148,7 +148,9 @@ impl<'a> Lexer<'a> {
 
     fn next_tok(&mut self) -> Result<Tok<'a>, Error> {
         let start = self.pos;
-        let b = self.peek_byte().unwrap();
+        let Some(b) = self.peek_byte() else {
+            return Ok(Tok::Eof);
+        };
 
         // 单字符记号查表：标点与单字符运算符共 15 种，原先各占一个分支
         if let Some(tok) = punct_tok(b).or_else(|| single_op(b).map(Tok::Op)) {
@@ -296,8 +298,10 @@ impl<'a> Lexer<'a> {
     }
 
     fn string(&mut self) -> Result<Tok<'a>, Error> {
-        let quote = self.peek_byte().unwrap();
         let start = self.pos;
+        let Some(quote) = self.peek_byte() else {
+            return Err(Self::err(ErrorKind::Syntax, start, "字符串未闭合"));
+        };
         self.pos += 1;
         let mut escaped = false;
         loop {

@@ -42,7 +42,7 @@ impl Program {
             match step {
                 Node::Set { slot, value } => {
                     let v = eval_node(value, &cx, &mut slots)?;
-                    slots[*slot as usize] = Some(v);
+                    slot_set(&mut slots, *slot, v)?;
                 }
                 _ => {
                     return Err(Error::new(ErrorKind::Runtime, "非绑定步骤"));
@@ -64,6 +64,35 @@ impl Program {
 
 fn runtime(msg: &str) -> Error {
     Error::new(ErrorKind::Runtime, msg.to_string())
+}
+
+/// 类型不匹配（JS 里会得到 `undefined` 或抛 TypeError 的形态，这里显式报错）。
+fn type_err(msg: &str) -> Error {
+    Error::new(ErrorKind::Type, msg.to_string())
+}
+
+/// 读槽位：越界或未初始化都回错误，绝不用下标 panic。
+fn slot_ref<'a, D: Data<'a>>(slots: &[Option<Val<'a, D>>], i: u16) -> Result<Val<'a, D>, Error> {
+    slots
+        .get(usize::from(i))
+        .copied()
+        .flatten()
+        .ok_or_else(|| runtime("槽位越界或未初始化"))
+}
+
+/// 写槽位。
+fn slot_set<'a, D: Data<'a>>(
+    slots: &mut [Option<Val<'a, D>>],
+    i: u16,
+    v: Val<'a, D>,
+) -> Result<(), Error> {
+    match slots.get_mut(usize::from(i)) {
+        Some(slot) => {
+            *slot = Some(v);
+            Ok(())
+        }
+        None => Err(runtime("槽位越界")),
+    }
 }
 
 fn val_of<'a, D: Data<'a>>(d: D) -> Val<'a, D> {
@@ -113,7 +142,7 @@ fn eval_node<'a, D: Data<'a>>(
             Some(p) => val_of(p),
             None => Val::EmptyObj,
         }),
-        Node::Local(i) => slots[*i as usize].ok_or_else(|| runtime("槽位未初始化")),
+        Node::Local(i) => slot_ref(slots, *i),
         Node::Path { base, segs } => resolve(*base, segs, cx, slots),
         Node::Member {
             base,
@@ -130,7 +159,7 @@ fn eval_node<'a, D: Data<'a>>(
                 Val::Arr(d) => Ok(Val::Num(d.len() as f64)),
                 Val::Undefined | Val::Null if *optional => Ok(Val::Undefined),
                 Val::Undefined | Val::Null => Err(runtime("读取 null/undefined 的 `.length`")),
-                _ => Err(runtime("`.length` 只能用于数组或字符串")),
+                _ => Err(type_err("`.length` 只能用于数组或字符串")),
             }
         }
         Node::Index {
@@ -172,7 +201,7 @@ fn eval_node<'a, D: Data<'a>>(
                 Val::Arr(d) => {
                     for i in 0..d.len() {
                         let Some(el) = d.at(i) else { continue };
-                        slots[*slot as usize] = Some(val_of(el));
+                        slot_set(slots, *slot, val_of(el))?;
                         if semantics::truthy(&eval_node(body, cx, slots)?) {
                             return Ok(Val::Bool(true));
                         }
@@ -181,7 +210,7 @@ fn eval_node<'a, D: Data<'a>>(
                 }
                 Val::Undefined | Val::Null if *optional => Ok(Val::Undefined),
                 Val::Undefined | Val::Null => Err(runtime("`.some` 的调用基座是 null/undefined")),
-                _ => Err(runtime("`.some` 只能用于数组")),
+                _ => Err(type_err("`.some` 只能用于数组")),
             }
         }
         Node::ParseInt(inner) => {
@@ -258,7 +287,7 @@ fn resolve<'a, D: Data<'a>>(
             Some(p) => val_of(p),
             None => Val::EmptyObj,
         },
-        PathBase::Local(i) => slots[i as usize].ok_or_else(|| runtime("槽位未初始化"))?,
+        PathBase::Local(i) => slot_ref(slots, i)?,
     };
     for seg in segs {
         // `?.` 只短路"基座为空"；键缺失只产生 undefined，让后续段继续按 JS 规则抛错
@@ -322,8 +351,8 @@ fn index_into<'a, D: Data<'a>>(
         }
         (Val::Undefined | Val::Null, _) if optional => Ok(Val::Undefined),
         (Val::Undefined | Val::Null, _) => Err(runtime("对 null/undefined 取下标")),
-        (Val::Arr(_), _) => Err(runtime("数组下标必须是整数")),
-        (Val::Obj(_), _) => Err(runtime("对象下标必须是字符串")),
+        (Val::Arr(_), _) => Err(type_err("数组下标必须是整数")),
+        (Val::Obj(_), _) => Err(type_err("对象下标必须是字符串")),
         _ => Ok(Val::Undefined),
     }
 }
@@ -352,7 +381,7 @@ fn call_method<'a, D: Data<'a>>(
     match base {
         Val::Str(s) => {
             let Some(needle) = to_js_string(&arg) else {
-                return Err(runtime("字符串方法的参数不能是数组/对象"));
+                return Err(type_err("字符串方法的参数不能是数组/对象"));
             };
             match method {
                 Method::Includes => Ok(Val::Bool(s.contains(needle.as_ref()))),
@@ -360,14 +389,14 @@ fn call_method<'a, D: Data<'a>>(
                     Some(byte) => semantics::utf16_len(&s[..byte]) as f64,
                     None => -1.0,
                 })),
-                Method::Some => Err(runtime("`.some` 只能用于数组")),
+                Method::Some => Err(type_err("`.some` 只能用于数组")),
             }
         }
         Val::Arr(d) => match method {
             Method::Includes => {
                 for i in 0..d.len() {
                     let Some(el) = d.at(i) else { continue };
-                    if semantics::strict_eq(&val_of(el), &arg) {
+                    if semantics::same_value_zero(&val_of(el), &arg) {
                         return Ok(Val::Bool(true));
                     }
                 }
@@ -382,9 +411,9 @@ fn call_method<'a, D: Data<'a>>(
                 }
                 Ok(Val::Num(-1.0))
             }
-            Method::Some => Err(runtime("`.some` 走独立节点")),
+            Method::Some => Err(type_err("`.some` 走独立节点")),
         },
         Val::Undefined | Val::Null => Err(runtime("对 null/undefined 调用方法")),
-        _ => Err(runtime("基座不是数组或字符串")),
+        _ => Err(type_err("基座不是数组或字符串")),
     }
 }

@@ -114,18 +114,22 @@ impl<'a, 'x: 'a> Data<'a> for AnyVal<'x> { /* ... */ }
 | `===` | 先比类型，类型不同直接 false；数字按 f64（>2^53 有精度失真） |
 | `==` / `!=` | 仅覆盖原始类型：`null`/`undefined` 互等、数字↔字符串、布尔→数字 |
 | 数组/对象参与 `==` 或 `===` | 恒为 false（游标无法表达引用身份） |
-| `.includes` | 字符串 → 子串；数组 → 逐元素 `===` |
+| `.includes` | 字符串 → 子串；数组 → 逐元素 `SameValueZero`（`NaN` 命中自身、`±0` 互通，与 `===` 的差别只在这里） |
 | `.indexOf` | 字符串 → UTF-16 下标；数组 → 元素下标；未找到 `-1` |
 | `.length` | 字符串按 UTF-16 码元（emoji 计 2），数组按元素数 |
 | `.some` | 回调参数进独立槽位，不污染外层绑定 |
 | `parseInt` | 跳过前导空白、可选正负号、取连续十进制前缀；无数字 → `NaN` |
 | `?.` | 只在基座为 `null`/`undefined` 时整条链短路成 `undefined`；键缺失只产生 `undefined`，后续段继续按 JS 抛错 |
 | 字符串比较 `a < b` | 按 Unicode 码点序；与 JS 的 UTF-16 码元序在非 BMP 字符上可能不同（语料未覆盖） |
-| 运行期类型错误 | 如 `undefined.includes(x)` → `ErrorKind::Runtime` |
+| 数字转字符串 | 与 `String(n)` 一致：十进制指数 ≥21 或 ≤-7 用指数记法（`1e+21`、`1e-7`），`-0` 输出 `"0"` |
+| 空基座解引用 | `undefined.includes(x)`、`item.a.b` 在 `a` 缺失时 → `ErrorKind::Runtime`（复刻 JS TypeError） |
+| 形状不符 | `.length` 用于对象、`.some` 用于字符串、数组下标给字符串 → `ErrorKind::Type` |
 
 ## 上限与错误
 
-- 节点数 ≤ 1024、嵌套深度 ≤ 32，超出返回 `ErrorKind::Limit`（防止恶意表达式把编译期拖死）。
+- 节点数 ≤ 1024、嵌套深度 ≤ 32、槽位 ≤ 16（含 `const` 绑定与 `.some` 回调参数），
+  超出返回 `ErrorKind::Limit`；模板插值共享主解析器的深度与节点预算，不能靠嵌套重置计数。
+- 库内没有 panic 路径：槽位/记号访问全部走 `get`，越界返回 `Err` 而不是中止进程。
 - `Error` 分类：`Syntax`（写错）、`Unsupported`（契约外）、`Type`（类型不符）、
   `Runtime`（复刻 JS 抛错）、`Limit`（超限）。
 - 求值期返回 `Err` 时，**是否 fail-closed 由调用方决定**，本 crate 不替调用方选择。
@@ -140,8 +144,8 @@ impl<'a, 'x: 'a> Data<'a> for AnyVal<'x> { /* ... */ }
 
 | 项 | 实测 |
 |---|---|
-| 4 子句混合谓词 | **160–190 ns/行** |
-| 单个 `.includes`（3 / 25 / 40 元素） | **22–34 ns/行** |
+| 4 子句混合谓词 | **125–145 ns/行** |
+| 单个 `.includes`（3 / 25 / 40 元素） | **20–30 ns/行** |
 | 热路径堆分配 | **0 次**（200k 行，计数 allocator 实测） |
 | `compile` 稳态 | **2.2 µs/次**（121 条表达式启动预热 ≈ 0.2 ms） |
 

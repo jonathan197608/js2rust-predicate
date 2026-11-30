@@ -408,3 +408,47 @@ fn params_default_is_empty_object() {
     let row: [(&str, Json<'_>); 0] = [];
     assert!(p.eval(obj(&row), None).unwrap());
 }
+
+#[test]
+fn array_includes_is_same_value_zero() {
+    // `Array.prototype.includes` 用 SameValueZero：NaN 命中自身，±0 互通
+    let p = compile("params.list.includes(item.v)").unwrap();
+    let items = [Json::Num(f64::NAN), Json::Num(0.0)];
+    let list = [("list", Json::Arr(&items))];
+    let params = obj(&list);
+
+    let nan = [("v", Json::Num(f64::NAN))];
+    assert!(p.eval(obj(&nan), Some(params)).unwrap());
+
+    let neg_zero = [("v", Json::Num(-0.0))];
+    assert!(p.eval(obj(&neg_zero), Some(params)).unwrap());
+
+    let miss = [("v", Json::Num(1.0))];
+    assert!(!p.eval(obj(&miss), Some(params)).unwrap());
+}
+
+#[test]
+fn huge_integer_literals_do_not_collapse() {
+    // 超出 i64 精确范围的整数字面量退回浮点集合，避免 `as i64` 饱和后互相命中
+    let p = compile("[10000000000000000000].includes(item.n)").unwrap();
+    let hit = [("n", Json::Num(1e19))];
+    assert!(p.eval(obj(&hit), None).unwrap());
+    let miss = [("n", Json::Num(2e19))];
+    assert!(!p.eval(obj(&miss), None).unwrap());
+}
+
+#[test]
+fn number_stringification_matches_js() {
+    // 数字转字符串只在字符串方法参数/模板折叠里出现，规则与 `String(n)` 对齐
+    let p = compile("item.s.includes(1e21)").unwrap();
+    let s = [("s", Json::Str("x1e+21y"))];
+    assert!(p.eval(obj(&s), None).unwrap());
+
+    let p2 = compile("item.s.includes(1e-7)").unwrap();
+    let s2 = [("s", Json::Str("x1e-7y"))];
+    assert!(p2.eval(obj(&s2), None).unwrap());
+
+    let p3 = compile("item.s.includes(0.000001)").unwrap();
+    let s3 = [("s", Json::Str("x0.000001y"))];
+    assert!(p3.eval(obj(&s3), None).unwrap());
+}

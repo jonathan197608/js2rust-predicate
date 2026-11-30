@@ -36,8 +36,26 @@
 - `M4` 适配示例 `examples/serde_json_adapter.rs`：两种数据源收敛为 `enum AnyVal` + 协变 impl，可直接照搬到调用方。
 - 测试：28 条（语义层 12 + 集成 16），含可选链短路、缺失键、`!= null`、UTF-16 长度、类型敏感相等。
 
+### Fixed（代码审计）
+
+- **槽位越界不再 panic**：求值器里所有槽位读写改走 `get`/`get_mut`，越界返回 `Runtime`。
+- **模板插值不能绕过上限**：`${...}` 的子解析器继承主解析器的深度与节点预算，
+  嵌套模板不再能把计数清零（此前可借深层嵌套打穿栈）。
+- **大整数字面量数组不再塌缩**：超出 `i64` 精确范围的整数字面量退回浮点集合，
+  避免 `as i64` 饱和后让不同大整数互相命中。
+- **数字转字符串与 `String(n)` 对齐**：补上 `e+21` / `e-7` 指数记法边界，
+  修掉 `|n| ≥ 2^63` 时整数分支溢出（此前 `1e19` 会被印成 `i64::MAX`）。
+- **`Array.prototype.includes` 改用 `SameValueZero`**：`NaN` 命中自身、`±0` 互通。
+- **`Number(string)` / `parseInt` 的空白裁剪**覆盖 Unicode 空白与 BOM（此前只认 ASCII）。
+- `ErrorKind::Type` 终于有产出：`.length` 用于对象、`.some` 用于字符串、下标类型错等
+  形状不符改报 `Type`，`Runtime` 只留给"复刻 JS TypeError"的空基座解引用。
+- 清理残余 panic 点：`lexer` 两处 `unwrap`、`compile` 两处 `unreachable!`、
+  `parser` 的记号下标直取；`Error::shift` 改用 `saturating_add`。
+
 ### Changed
 
+- `tests/**`、`examples/**` 业务字段中性化后纳入发布包（`include` 白名单），
+  包内测试可直接 `cargo test`；包体积 17 → 21 文件、37.2 KiB 压缩。
 - 移除源码里 8 处 `dead_code` 豁免（6 个 crate 级 `#![allow(dead_code)]` + 2 个条目级），
   改为让编译器真正守门；顺带删掉 4 个从未被调用的内部项（`Tok::Question`、
   `PathBase::to_node`、`Val::kind`、`ConstSet::len`）。`Program.slots` 改为在

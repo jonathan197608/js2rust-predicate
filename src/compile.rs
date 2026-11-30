@@ -397,7 +397,12 @@ fn const_strict_eq(a: &ConstVal, b: &ConstVal) -> bool {
     }
 }
 
-/// JS 数字转字符串（整数不带 `.0`）。
+/// JS 数字转字符串（`String(n)`）。
+///
+/// 复刻 ECMAScript 的两条边界：十进制指数 `>= 21` 或 `<= -7` 时用指数记法
+/// （`1e+21` / `1e-7`），其余用普通的定点记法；`-0` 输出 `"0"`。
+///
+/// 最短往返的十进制尾数直接取自 Rust 的 `{:e}`，与 JS 的算法一致。
 pub(crate) fn format_num(n: f64) -> String {
     if n.is_nan() {
         return "NaN".to_string();
@@ -409,10 +414,36 @@ pub(crate) fn format_num(n: f64) -> String {
             "-Infinity".into()
         };
     }
-    if n.fract() == 0.0 && n.abs() < 1e21 {
-        return format!("{}", n as i64);
+    if n == 0.0 {
+        return "0".to_string();
     }
-    format!("{n}")
+    let sci = format!("{n:e}");
+    let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    if !(-6..=20).contains(&exp) {
+        let sign = if exp >= 0 { '+' } else { '-' };
+        return format!("{mant}e{sign}{}", exp.abs());
+    }
+    plain_from_scientific(mant, exp)
+}
+
+/// 把 `1.5e3` 形态的尾数展开成定点记法（只在 `-6 <= exp <= 20` 时调用）。
+fn plain_from_scientific(mant: &str, exp: i32) -> String {
+    let (sign, rest) = match mant.strip_prefix('-') {
+        Some(r) => ("-", r),
+        None => ("", mant),
+    };
+    let digits: String = rest.chars().filter(|c| *c != '.').collect();
+    let int_len = i64::from(exp) + 1;
+    let body = if int_len <= 0 {
+        format!("0.{}{digits}", "0".repeat((-int_len) as usize))
+    } else if int_len as usize >= digits.len() {
+        format!("{digits}{}", "0".repeat(int_len as usize - digits.len()))
+    } else {
+        let (head, tail) = digits.split_at(int_len as usize);
+        format!("{head}.{tail}")
+    };
+    format!("{sign}{body}")
 }
 
 /// 字面量数组 → 常量集合。元素必须同类型（全字符串或全数字）。
@@ -423,8 +454,9 @@ fn const_set(items: &[Expr]) -> Result<ConstSet, Error> {
     if items.iter().all(|it| matches!(it, Expr::Str(_))) {
         let mut strs = Vec::with_capacity(items.len());
         for it in items {
-            let Expr::Str(v) = it else { unreachable!() };
-            strs.push(v.as_str().into());
+            if let Expr::Str(v) = it {
+                strs.push(v.as_str().into());
+            }
         }
         return Ok(ConstSet::from_strs(strs));
     }
@@ -432,8 +464,10 @@ fn const_set(items: &[Expr]) -> Result<ConstSet, Error> {
         let mut ints = Vec::with_capacity(items.len());
         let mut nums = Vec::with_capacity(items.len());
         for it in items {
-            let Expr::Num(n) = it else { unreachable!() };
-            if n.fract() == 0.0 {
+            let Expr::Num(n) = it else { continue };
+            // 只有落在 i64 精确范围内的整数才走整数集：超出范围的 `as i64`
+            // 会饱和，两个不同的大整数会塌成同一个值
+            if n.fract() == 0.0 && n.abs() < 2f64.powi(63) {
                 ints.push(*n as i64);
             }
             nums.push(*n);
@@ -444,4 +478,41 @@ fn const_set(items: &[Expr]) -> Result<ConstSet, Error> {
         return Ok(ConstSet::from_nums(nums));
     }
     Err(unsupported("字面量数组元素必须同类型（全字符串或全数字）"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_num;
+
+    #[test]
+    fn js_number_to_string_table() {
+        // 期望值由 node 的 `String(n)` 生成
+        let cases = [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.0, "1"),
+            (1.5, "1.5"),
+            (-2.25, "-2.25"),
+            (1e21, "1e+21"),
+            (1.000001e21, "1.000001e+21"),
+            (1e20, "100000000000000000000"),
+            (123456789012345680000.0, "123456789012345680000"),
+            (1e-7, "1e-7"),
+            (1.5e-7, "1.5e-7"),
+            (1e-6, "0.000001"),
+            (0.000001234, "0.000001234"),
+            (9007199254740992.0, "9007199254740992"),
+            (1e19, "10000000000000000000"),
+            (9223372036854775808.0, "9223372036854776000"),
+            (1e300, "1e+300"),
+            (1e-300, "1e-300"),
+            (0.1 + 0.2, "0.30000000000000004"),
+        ];
+        for (n, want) in cases {
+            assert_eq!(format_num(n), want, "String({n})");
+        }
+        assert_eq!(format_num(f64::NAN), "NaN");
+        assert_eq!(format_num(f64::INFINITY), "Infinity");
+        assert_eq!(format_num(f64::NEG_INFINITY), "-Infinity");
+    }
 }

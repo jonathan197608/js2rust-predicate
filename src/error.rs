@@ -46,7 +46,7 @@ impl Error {
     pub(crate) fn shift(self, base: usize) -> Self {
         match self.offset {
             Some(o) => Self {
-                offset: Some(o + base),
+                offset: Some(o.saturating_add(base)),
                 ..self
             },
             None => self,

@@ -41,7 +41,8 @@ impl<'a> Parser<'a> {
     // ---- 游标 ----
 
     fn peek(&self) -> &Tok<'a> {
-        &self.toks[self.pos].tok
+        const EOF: Tok<'static> = Tok::Eof;
+        self.toks.get(self.pos).map_or(&EOF, |t| &t.tok)
     }
 
     fn peek_at(&self, n: usize) -> Option<&Tok<'a>> {
@@ -49,7 +50,10 @@ impl<'a> Parser<'a> {
     }
 
     fn offset(&self) -> usize {
-        self.toks[self.pos].offset
+        self.toks
+            .get(self.pos)
+            .or_else(|| self.toks.last())
+            .map_or(0, |t| t.offset)
     }
 
     fn bump(&mut self) {
@@ -486,7 +490,12 @@ impl<'a> Parser<'a> {
     fn sub_expr(&mut self, src: &'a str, offset: usize) -> Result<Expr, Error> {
         let mut sub = Parser::new(src).map_err(|e| e.shift(offset))?;
         sub.locals = self.locals.clone();
+        // 插值不是新作用域：深度与节点预算必须接着主解析器用，
+        // 否则嵌套模板能把计数清零，绕过上限把栈打穿
+        sub.depth = self.depth;
+        sub.nodes = self.nodes;
         let inner = sub.expr().map_err(|e| e.shift(offset))?;
+        self.nodes = sub.nodes;
         if !matches!(sub.peek(), Tok::Eof) {
             let mut err = sub.syntax("插值里有多个表达式");
             err = err.shift(offset);
@@ -571,6 +580,16 @@ mod tests {
     fn rejects_too_deep() {
         let deep = format!("{}item.a{}", "(".repeat(40), ")".repeat(40));
         assert_eq!(kind_of(&deep), ErrorKind::Limit);
+    }
+
+    #[test]
+    fn nested_templates_share_depth_budget() {
+        // 每层插值都新起一个子解析器，深度/节点计数必须继承，否则可以无限套
+        let mut src = String::from("item.a");
+        for _ in 0..40 {
+            src = format!("`${{{src}}}`");
+        }
+        assert_eq!(kind_of(&src), ErrorKind::Limit);
     }
 
     #[test]

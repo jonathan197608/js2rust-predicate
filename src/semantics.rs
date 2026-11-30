@@ -1,8 +1,6 @@
 //! JS 语义层：真值、相等、比较、字符串长度、整数解析。
 //!
 //! 这里集中了所有"看起来简单但边界极多"的规则，单独成模块以便逐条测试。
-//!
-//! 注：求值器（M4）落地前这些函数暂时没有调用点，允许本模块存在 dead_code。
 
 use core::cmp::Ordering;
 
@@ -17,6 +15,14 @@ pub(crate) fn truthy<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
         Val::Str(s) => !s.is_empty(),
         // 数组与对象恒为真（空数组也是 true）
         Val::Arr(_) | Val::Obj(_) | Val::EmptyObj => true,
+    }
+}
+
+/// `SameValueZero`：`===` 的差别只在 NaN 与自身相等（`Array.prototype.includes` 用它）。
+pub(crate) fn same_value_zero<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool {
+    match (a, b) {
+        (Val::Num(x), Val::Num(y)) => x.is_nan() && y.is_nan() || x == y,
+        _ => strict_eq(a, b),
     }
 }
 
@@ -84,9 +90,15 @@ pub(crate) fn to_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<f64> {
     }
 }
 
+/// JS 空白：`WhiteSpace`/`LineTerminator` 的常见集合（`char::is_whitespace` 之外
+/// 还有 BOM）。
+fn is_js_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
 /// JS `Number(string)` 的子集：去首尾空白、空串为 0、其余按十进制浮点解析。
 fn str_to_number(s: &str) -> f64 {
-    let t = s.trim_matches(|c: char| c.is_ascii_whitespace());
+    let t = s.trim_matches(is_js_space);
     if t.is_empty() {
         return 0.0;
     }
@@ -107,7 +119,7 @@ pub(crate) fn utf16_len(s: &str) -> usize {
 ///
 /// 无数字前缀返回 `NaN`。不处理 `0x` 十六进制与 `radix` 参数（语料未使用）。
 pub(crate) fn parse_int(s: &str) -> f64 {
-    let t = s.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let t = s.trim_start_matches(is_js_space);
     let (neg, rest) = match t.as_bytes().first() {
         Some(b'-') => (true, &t[1..]),
         Some(b'+') => (false, &t[1..]),
