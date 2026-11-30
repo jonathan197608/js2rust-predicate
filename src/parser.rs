@@ -519,9 +519,9 @@ mod tests {
     #[test]
     fn parses_corpus_shapes() {
         ok("item.status.status_id!==0 && item.status.status_id!==1");
-        ok("item?.myself?.code === 'x'");
-        ok("item.myself?.xf_phone === '13800000000'");
-        ok("[\"银行止付冻结\",\"托收签约\"].includes(item.code)");
+        ok("item?.profile?.code === 'x'");
+        ok("item.profile?.phone === '13800000000'");
+        ok("[\"type_a\",\"type_b\"].includes(item.code)");
         ok("params.codes.includes(item.code)");
         ok("params?.codes?.includes(item.code)");
         ok("item.list?.length > 0");
