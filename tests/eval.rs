@@ -1,0 +1,321 @@
+//! 端到端：编译业务语料形态的表达式，再对内存 JSON 求值。
+//!
+//! 这里刻意不引入 serde——适配器是调用方的责任，本 crate 只认 `Data` 游标。
+
+use js2rust_predicate::{Data, ErrorKind, Kind, compile};
+
+/// 手写的最小 JSON 值，用来验证游标协议。
+#[derive(Clone, Copy, Debug)]
+enum Json<'a> {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(&'a str),
+    Arr(&'a [Json<'a>]),
+    Obj(&'a [(&'a str, Json<'a>)]),
+}
+
+// 注意 `'x: 'a` 的协变写法：让"短的 Program 借用"也能配"长的数据生命周期"
+impl<'a, 'x: 'a> Data<'a> for Json<'x> {
+    fn kind(&self) -> Kind {
+        match self {
+            Json::Null => Kind::Null,
+            Json::Bool(_) => Kind::Bool,
+            Json::Num(_) => Kind::Number,
+            Json::Str(_) => Kind::String,
+            Json::Arr(_) => Kind::Array,
+            Json::Obj(_) => Kind::Object,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<Self> {
+        match self {
+            Json::Obj(kv) => kv.iter().find(|(k, _)| *k == key).map(|(_, v)| *v),
+            _ => None,
+        }
+    }
+
+    fn at(&self, index: usize) -> Option<Self> {
+        match self {
+            Json::Arr(items) => items.get(index).copied(),
+            _ => None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Json::Arr(items) => items.len(),
+            Json::Str(s) => s.chars().map(char::len_utf16).sum(),
+            _ => 0,
+        }
+    }
+
+    fn as_str(&self) -> Option<&'a str> {
+        match self {
+            Json::Str(s) => Some(*s),
+            _ => None,
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Json::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+fn obj<'a>(kv: &'a [(&'a str, Json<'a>)]) -> Json<'a> {
+    Json::Obj(kv)
+}
+
+#[test]
+fn program_is_send_and_sync() {
+    fn assert<T: Send + Sync>() {}
+    assert::<js2rust_predicate::Program>();
+}
+
+#[test]
+fn status_id_predicate() {
+    let p = compile("item.status.status_id!==0 && item.status.status_id!==1").unwrap();
+
+    let sid0 = [("status_id", Json::Num(0.0))];
+    let st0 = obj(&sid0);
+    let kv0 = [("status", st0)];
+    let row0 = obj(&kv0);
+
+    let sid1 = [("status_id", Json::Num(1.0))];
+    let st1 = obj(&sid1);
+    let kv1 = [("status", st1)];
+    let row1 = obj(&kv1);
+
+    let sid2 = [("status_id", Json::Num(2.0))];
+    let st2 = obj(&sid2);
+    let kv2 = [("status", st2)];
+    let row2 = obj(&kv2);
+
+    assert!(!p.eval(row0, None).unwrap());
+    assert!(!p.eval(row1, None).unwrap());
+    assert!(p.eval(row2, None).unwrap());
+}
+
+#[test]
+fn optional_chain_short_circuits() {
+    let p = compile("item.myself?.xf_phone === '13800000000'").unwrap();
+
+    let plain = [("code", Json::Str("A"))];
+    let missing = obj(&plain);
+    // myself 整个缺失：`?.` 短路成 undefined，与字符串严格不等
+    assert!(!p.eval(missing, None).unwrap());
+
+    let phone = [("xf_phone", Json::Str("13800000000"))];
+    let myself = obj(&phone);
+    let hit_kv = [("myself", myself)];
+    let hit = obj(&hit_kv);
+    assert!(p.eval(hit, None).unwrap());
+}
+
+#[test]
+fn non_optional_chain_on_missing_base_errors() {
+    let p = compile("item.myself.xf_phone === '138'").unwrap();
+    let plain = [("code", Json::Str("A"))];
+    let missing = obj(&plain);
+    let err = p.eval(missing, None).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Runtime);
+}
+
+#[test]
+fn literal_array_includes() {
+    let p = compile("[\"银行止付冻结\",\"托收签约\"].includes(item.code)").unwrap();
+
+    let code = [("code", Json::Str("托收签约"))];
+    assert!(p.eval(obj(&code), None).unwrap());
+
+    let normal = [("code", Json::Str("正常"))];
+    assert!(!p.eval(obj(&normal), None).unwrap());
+
+    let null_code = [("code", Json::Null)];
+    assert!(!p.eval(obj(&null_code), None).unwrap());
+}
+
+#[test]
+fn params_chain() {
+    let p = compile("params.codes.includes(item.code)").unwrap();
+
+    let codes = [Json::Str("A"), Json::Str("B")];
+    let arr = Json::Arr(&codes);
+    let pkv = [("codes", arr)];
+    let params = obj(&pkv);
+
+    let row_b = [("code", Json::Str("B"))];
+    assert!(p.eval(obj(&row_b), Some(params)).unwrap());
+
+    let row_c = [("code", Json::Str("C"))];
+    assert!(!p.eval(obj(&row_c), Some(params)).unwrap());
+
+    // params 缺省即 undefined，`.codes` 会抛 TypeError
+    let err = p.eval(obj(&row_b), None).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Runtime);
+}
+
+#[test]
+fn optional_params() {
+    let p = compile("params?.codes?.includes(item.code)").unwrap();
+    let row_b = [("code", Json::Str("B"))];
+    // params 缺省 + 可选链 → false，不报错
+    assert!(!p.eval(obj(&row_b), None).unwrap());
+}
+
+#[test]
+fn length_and_some() {
+    let p = compile("item.list?.length > 0").unwrap();
+
+    let one = [Json::Num(1.0)];
+    let l1 = [("list", Json::Arr(&one))];
+    assert!(p.eval(obj(&l1), None).unwrap());
+
+    let empty: [Json<'_>; 0] = [];
+    let l0 = [("list", Json::Arr(&empty))];
+    assert!(!p.eval(obj(&l0), None).unwrap());
+
+    let null_list = [("list", Json::Null)];
+    assert!(!p.eval(obj(&null_list), None).unwrap());
+
+    let none: [(&str, Json<'_>); 0] = [];
+    assert!(!p.eval(obj(&none), None).unwrap());
+
+    let p = compile("item.arr?.some(x => x.status === 1)").unwrap();
+
+    let st0 = [("status", Json::Num(0.0))];
+    let st1 = [("status", Json::Num(1.0))];
+    let el0 = obj(&st0);
+    let el1 = obj(&st1);
+    let items = [el0, el1];
+    let arr = Json::Arr(&items);
+    let kv = [("arr", arr)];
+    assert!(p.eval(obj(&kv), None).unwrap());
+
+    let only0 = [el0];
+    let arr0 = Json::Arr(&only0);
+    let kv0 = [("arr", arr0)];
+    assert!(!p.eval(obj(&kv0), None).unwrap());
+
+    let none: [(&str, Json<'_>); 0] = [];
+    assert!(!p.eval(obj(&none), None).unwrap());
+}
+
+#[test]
+fn bindings_and_undefined() {
+    let p = compile("const a = item.a; a !== null && a !== undefined").unwrap();
+
+    let num = [("a", Json::Num(5.0))];
+    assert!(p.eval(obj(&num), None).unwrap());
+
+    let null_a = [("a", Json::Null)];
+    assert!(!p.eval(obj(&null_a), None).unwrap());
+
+    // 键缺失 → undefined
+    let none: [(&str, Json<'_>); 0] = [];
+    assert!(!p.eval(obj(&none), None).unwrap());
+}
+
+#[test]
+fn double_negation_and_parse_int() {
+    let p = compile("!!item.flag").unwrap();
+    let t = [("flag", Json::Bool(true))];
+    assert!(p.eval(obj(&t), None).unwrap());
+    let f = [("flag", Json::Bool(false))];
+    assert!(!p.eval(obj(&f), None).unwrap());
+
+    let p = compile("parseInt(params.limit) > 3").unwrap();
+    let nine = [("limit", Json::Str("10"))];
+    let params = obj(&nine);
+    let none: [(&str, Json<'_>); 0] = [];
+    assert!(p.eval(obj(&none), Some(params)).unwrap());
+
+    let two = [("limit", Json::Str("2x"))];
+    let params2 = obj(&two);
+    assert!(!p.eval(obj(&none), Some(params2)).unwrap());
+}
+
+#[test]
+fn is_array_and_index_of() {
+    let p = compile("Array.isArray(item.list) && item.list.indexOf(item.code) > -1").unwrap();
+
+    let codes = [Json::Str("A"), Json::Str("B")];
+    let arr = Json::Arr(&codes);
+    let row = [("list", arr), ("code", Json::Str("B"))];
+    assert!(p.eval(obj(&row), None).unwrap());
+
+    let bad = [
+        ("list", Json::Str("not an array")),
+        ("code", Json::Str("B")),
+    ];
+    assert!(!p.eval(obj(&bad), None).unwrap());
+}
+
+#[test]
+fn loose_equal_against_null() {
+    let p = compile("item.a != null").unwrap();
+
+    let null_a = [("a", Json::Null)];
+    assert!(!p.eval(obj(&null_a), None).unwrap());
+
+    let none: [(&str, Json<'_>); 0] = [];
+    assert!(!p.eval(obj(&none), None).unwrap()); // undefined != null → false
+
+    let zero = [("a", Json::Num(0.0))];
+    assert!(p.eval(obj(&zero), None).unwrap());
+
+    let empty_s = [("a", Json::Str(""))];
+    assert!(p.eval(obj(&empty_s), None).unwrap());
+}
+
+#[test]
+fn strict_equal_is_type_sensitive() {
+    let p = compile("item.a === 1").unwrap();
+    let s = [("a", Json::Str("1"))];
+    assert!(!p.eval(obj(&s), None).unwrap());
+    let n = [("a", Json::Num(1.0))];
+    assert!(p.eval(obj(&n), None).unwrap());
+}
+
+#[test]
+fn utf16_length() {
+    let p = compile("item.name.length === 2").unwrap();
+    let emoji = [("name", Json::Str("😀"))];
+    assert!(p.eval(obj(&emoji), None).unwrap());
+    let cn = [("name", Json::Str("中文"))];
+    assert!(p.eval(obj(&cn), None).unwrap());
+    let abc = [("name", Json::Str("abc"))];
+    assert!(!p.eval(obj(&abc), None).unwrap());
+}
+
+#[test]
+fn number_compare_coerces_strings() {
+    let p = compile("item.n > 3").unwrap();
+    let n = [("n", Json::Num(4.0))];
+    assert!(p.eval(obj(&n), None).unwrap());
+    let s = [("n", Json::Str("10"))];
+    assert!(p.eval(obj(&s), None).unwrap());
+    let bad = [("n", Json::Str("abc"))];
+    assert!(!p.eval(obj(&bad), None).unwrap());
+}
+
+#[test]
+fn template_with_const_parts() {
+    let p = compile("`code_1` === item.code").unwrap();
+    let row = [("code", Json::Str("code_1"))];
+    assert!(p.eval(obj(&row), None).unwrap());
+
+    // 运行期片段暂不支持（M4 用 arena 补上）
+    let err = compile("`code_${item.id}` === item.code").unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+}

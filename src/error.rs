@@ -42,6 +42,17 @@ impl Error {
         self
     }
 
+    /// 把偏移平移 `base`（模板插值子源码用它换算回原始位置）。
+    pub(crate) fn shift(self, base: usize) -> Self {
+        match self.offset {
+            Some(o) => Self {
+                offset: Some(o + base),
+                ..self
+            },
+            None => self,
+        }
+    }
+
     /// 错误分类。
     pub fn kind(&self) -> ErrorKind {
         self.kind

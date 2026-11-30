@@ -12,12 +12,18 @@
 //!
 //! 支持与不支持的语法清单、以及逐条语义，见仓库 README。
 //!
-//! 实现进度：本阶段（M0–M1）提供值模型、错误类型与语义层；
-//! `compile` 与 `Program` 在 M2–M3 落地。
+//! 用法：`compile(src)?` 得到 [`Program`]，再对每行调用 [`Program::eval`]。
+//! 缓存、JSON 解析、异步集成都留给调用方。
 
+mod ast;
+mod compile;
 mod error;
+mod eval;
+mod lexer;
+mod parser;
 mod semantics;
 mod value;
 
+pub use compile::{Program, compile};
 pub use error::{Error, ErrorKind};
 pub use value::{Data, Kind};

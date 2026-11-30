@@ -1,0 +1,107 @@
+//! 语法树。只在编译期存在，求值不触碰它。
+
+#![allow(dead_code)]
+
+/// 编译产物：若干 `const/let/var` 绑定 + 末条表达式。
+pub(crate) struct Program {
+    /// 绑定列表，写进各自的槽位。
+    pub bindings: Vec<Binding>,
+    /// 末条表达式即谓词结果。
+    pub result: Expr,
+    /// 槽位总数（绑定 + `.some` 回调参数）。
+    pub slots: u16,
+}
+
+/// 一条 `const/let/var` 绑定。
+pub(crate) struct Binding {
+    /// 目标槽位
+    pub slot: u16,
+    /// 取值表达式
+    pub value: Expr,
+}
+
+/// 二元运算符。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BinOp {
+    And,
+    Or,
+    Eq3,
+    Ne3,
+    Eq2,
+    Ne2,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+/// 白名单方法调用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Method {
+    Includes,
+    Some,
+    IndexOf,
+}
+
+/// 白名单全局函数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Global {
+    ParseInt,
+    IsArray,
+}
+
+/// 表达式。
+#[derive(Debug)]
+pub(crate) enum Expr {
+    /// `undefined`
+    Undefined,
+    /// `null`
+    Null,
+    /// 布尔字面量
+    Bool(bool),
+    /// 数字字面量
+    Num(f64),
+    /// 字符串字面量（编译期已解码转义）
+    Str(String),
+    /// 数组字面量
+    Array(Vec<Expr>),
+    /// 槽位引用
+    Local(u16),
+    /// `item`
+    Item,
+    /// `params`
+    Params,
+    /// `.name` / `?.name` / `.length`
+    Member {
+        base: Box<Expr>,
+        name: Box<str>,
+        optional: bool,
+    },
+    /// `[expr]` / `?.[expr]`
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        optional: bool,
+    },
+    /// 白名单方法调用
+    Call {
+        base: Box<Expr>,
+        method: Method,
+        optional: bool,
+        args: Vec<Expr>,
+    },
+    /// 白名单全局函数调用
+    GlobalCall { global: Global, args: Vec<Expr> },
+    /// `!x`
+    Not(Box<Expr>),
+    /// 二元运算
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// 模板字面量：字符串片段与插值片段拼接
+    Template(Vec<Expr>),
+    /// `.some` 的回调参数与函数体
+    Arrow { slot: u16, body: Box<Expr> },
+}

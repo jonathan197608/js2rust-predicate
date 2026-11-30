@@ -69,7 +69,7 @@ pub trait Data<'a>: Copy {
 }
 
 /// 求值期的值：数据借用、字面量、或中间结果。
-// 求值器（M4）落地前只有测试会构造这些变体
+#[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub(crate) enum Val<'a, D: Data<'a>> {
     /// `undefined`（键缺失）

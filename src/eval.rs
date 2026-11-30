@@ -1,0 +1,381 @@
+//! 求值：按节点树走一遍，零分配、无虚表。
+//!
+//! 约束：所有字符串都借用自数据或编译产物（`'a` 同时覆盖两者），
+//! 唯一可能分配的是 `Num` 参与字符串方法时的格式化（语料里不存在）。
+
+#![allow(dead_code)]
+
+use std::borrow::Cow;
+use std::marker::PhantomData;
+
+use crate::ast::Method;
+use crate::compile::{ConstVal, Node, PathBase, PathSeg, Program, RelOp, format_num};
+use crate::error::{Error, ErrorKind};
+use crate::semantics;
+use crate::value::{Data, Kind, Val};
+
+/// 与解析器的槽位上限保持一致。
+const MAX_SLOTS: usize = 16;
+
+struct Cx<'a, D: Data<'a>> {
+    row: D,
+    params: Option<D>,
+    _l: PhantomData<&'a ()>,
+}
+
+impl Program {
+    /// 对一行数据求值。
+    ///
+    /// `row` 是 `item`，`params` 是 `params`（未传时为 `undefined`）。
+    /// 两者必须是同一个类型——调用方用一个覆盖两种数据来源的枚举适配器即可。
+    ///
+    /// 返回 `Err` 时是否 fail-closed 由调用方决定。
+    pub fn eval<'a, D: Data<'a>>(&'a self, row: D, params: Option<D>) -> Result<bool, Error> {
+        let mut slots: [Option<Val<'a, D>>; MAX_SLOTS] = [None; MAX_SLOTS];
+        let cx = Cx {
+            row,
+            params,
+            _l: PhantomData,
+        };
+        for step in self.steps.iter() {
+            match step {
+                Node::Set { slot, value } => {
+                    let v = eval_node(value, &cx, &mut slots)?;
+                    slots[*slot as usize] = Some(v);
+                }
+                _ => {
+                    return Err(Error::new(ErrorKind::Runtime, "非绑定步骤"));
+                }
+            }
+        }
+        let out = eval_node(&self.result, &cx, &mut slots)?;
+        Ok(semantics::truthy(&out))
+    }
+}
+
+fn runtime(msg: &str) -> Error {
+    Error::new(ErrorKind::Runtime, msg.to_string())
+}
+
+fn val_of<'a, D: Data<'a>>(d: D) -> Val<'a, D> {
+    match d.kind() {
+        Kind::Null => Val::Null,
+        Kind::Bool => Val::Bool(d.as_bool().unwrap_or(false)),
+        Kind::Number => Val::Num(d.as_f64().unwrap_or(f64::NAN)),
+        Kind::String => Val::Str(d.as_str().unwrap_or("")),
+        Kind::Array => Val::Arr(d),
+        Kind::Object => Val::Obj(d),
+    }
+}
+
+fn const_to_val<'a, D: Data<'a>>(c: &'a ConstVal) -> Val<'a, D> {
+    match c {
+        ConstVal::Undefined => Val::Undefined,
+        ConstVal::Null => Val::Null,
+        ConstVal::Bool(b) => Val::Bool(*b),
+        ConstVal::Num(n) => Val::Num(*n),
+        ConstVal::Str(s) => Val::Str(s),
+    }
+}
+
+/// JS 字符串化，只在字符串方法/常量数组比较时用到。
+fn to_js_string<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<Cow<'a, str>> {
+    match v {
+        Val::Str(s) => Some(Cow::Borrowed(*s)),
+        Val::Num(n) => Some(Cow::Owned(format_num(*n))),
+        Val::Bool(b) => Some(Cow::Borrowed(if *b { "true" } else { "false" })),
+        Val::Null => Some(Cow::Borrowed("null")),
+        Val::Undefined => Some(Cow::Borrowed("undefined")),
+        Val::Arr(_) | Val::Obj(_) => None,
+    }
+}
+
+fn eval_node<'a, D: Data<'a>>(
+    n: &'a Node,
+    cx: &Cx<'a, D>,
+    slots: &mut [Option<Val<'a, D>>],
+) -> Result<Val<'a, D>, Error> {
+    match n {
+        Node::Const(c) => Ok(const_to_val(c)),
+        Node::Item => Ok(val_of(cx.row)),
+        Node::Params => Ok(match cx.params {
+            Some(p) => val_of(p),
+            None => Val::Undefined,
+        }),
+        Node::Local(i) => slots[*i as usize].ok_or_else(|| runtime("槽位未初始化")),
+        Node::Path { base, segs } => resolve(*base, segs, cx, slots),
+        Node::Member {
+            base,
+            name,
+            optional,
+        } => {
+            let v = eval_node(base, cx, slots)?;
+            lookup(v, name, *optional)
+        }
+        Node::Length { base, optional } => {
+            let v = eval_node(base, cx, slots)?;
+            match v {
+                Val::Str(s) => Ok(Val::Num(semantics::utf16_len(s) as f64)),
+                Val::Arr(d) => Ok(Val::Num(d.len() as f64)),
+                Val::Undefined | Val::Null if *optional => Ok(Val::Undefined),
+                Val::Undefined | Val::Null => Err(runtime("读取 null/undefined 的 `.length`")),
+                _ => Err(runtime("`.length` 只能用于数组或字符串")),
+            }
+        }
+        Node::Index {
+            base,
+            index,
+            optional,
+        } => {
+            let b = eval_node(base, cx, slots)?;
+            let i = eval_node(index, cx, slots)?;
+            index_into(b, i, *optional)
+        }
+        Node::Call {
+            base,
+            method,
+            optional,
+            arg,
+        } => {
+            let b = eval_node(base, cx, slots)?;
+            let a = eval_node(arg, cx, slots)?;
+            call_method(b, *method, *optional, a)
+        }
+        Node::ConstIncludes { set, hay } => {
+            let v = eval_node(hay, cx, slots)?;
+            match to_js_string(&v) {
+                Some(s) => Ok(Val::Bool(set.iter().any(|x| &**x == s.as_ref()))),
+                None => Ok(Val::Bool(false)),
+            }
+        }
+        Node::Some {
+            base,
+            slot,
+            body,
+            optional,
+        } => {
+            let b = eval_node(base, cx, slots)?;
+            match b {
+                Val::Arr(d) => {
+                    for i in 0..d.len() {
+                        let Some(el) = d.at(i) else { continue };
+                        slots[*slot as usize] = Some(val_of(el));
+                        if semantics::truthy(&eval_node(body, cx, slots)?) {
+                            return Ok(Val::Bool(true));
+                        }
+                    }
+                    Ok(Val::Bool(false))
+                }
+                Val::Undefined | Val::Null if *optional => Ok(Val::Undefined),
+                Val::Undefined | Val::Null => Err(runtime("`.some` 的调用基座是 null/undefined")),
+                _ => Err(runtime("`.some` 只能用于数组")),
+            }
+        }
+        Node::ParseInt(inner) => {
+            let v = eval_node(inner, cx, slots)?;
+            let n = match v {
+                Val::Str(s) => semantics::parse_int(s),
+                Val::Num(n) => n.trunc(),
+                Val::Bool(b) => {
+                    if b {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                _ => f64::NAN,
+            };
+            Ok(Val::Num(n))
+        }
+        Node::IsArray(inner) => {
+            let v = eval_node(inner, cx, slots)?;
+            Ok(Val::Bool(matches!(v, Val::Arr(_))))
+        }
+        Node::Not(inner) => {
+            let v = eval_node(inner, cx, slots)?;
+            Ok(Val::Bool(!semantics::truthy(&v)))
+        }
+        Node::And(l, r) => {
+            let lv = eval_node(l, cx, slots)?;
+            if semantics::truthy(&lv) {
+                eval_node(r, cx, slots)
+            } else {
+                Ok(lv)
+            }
+        }
+        Node::Or(l, r) => {
+            let lv = eval_node(l, cx, slots)?;
+            if semantics::truthy(&lv) {
+                Ok(lv)
+            } else {
+                eval_node(r, cx, slots)
+            }
+        }
+        Node::StrictEq(l, r) => {
+            let lv = eval_node(l, cx, slots)?;
+            let rv = eval_node(r, cx, slots)?;
+            Ok(Val::Bool(semantics::strict_eq(&lv, &rv)))
+        }
+        Node::LooseEq(l, r) => {
+            let lv = eval_node(l, cx, slots)?;
+            let rv = eval_node(r, cx, slots)?;
+            Ok(Val::Bool(semantics::loose_eq(&lv, &rv)))
+        }
+        Node::Rel { op, lhs, rhs } => {
+            let lv = eval_node(lhs, cx, slots)?;
+            let rv = eval_node(rhs, cx, slots)?;
+            let ord = semantics::compare(&lv, &rv);
+            let out = match (ord, op) {
+                (Some(o), RelOp::Lt) => o.is_lt(),
+                (Some(o), RelOp::Le) => o.is_le(),
+                (Some(o), RelOp::Gt) => o.is_gt(),
+                (Some(o), RelOp::Ge) => o.is_ge(),
+                (None, _) => false,
+            };
+            Ok(Val::Bool(out))
+        }
+        Node::Set { .. } => Err(runtime("绑定语句不能出现在表达式位置")),
+    }
+}
+
+fn resolve<'a, D: Data<'a>>(
+    base: PathBase,
+    segs: &'a [PathSeg],
+    cx: &Cx<'a, D>,
+    slots: &mut [Option<Val<'a, D>>],
+) -> Result<Val<'a, D>, Error> {
+    let mut v = match base {
+        PathBase::Item => val_of(cx.row),
+        PathBase::Params => match cx.params {
+            Some(p) => val_of(p),
+            None => Val::Undefined,
+        },
+        PathBase::Local(i) => slots[i as usize].ok_or_else(|| runtime("槽位未初始化"))?,
+    };
+    for seg in segs {
+        // `?.` 只短路"基座为空"；键缺失只产生 undefined，让后续段继续按 JS 规则抛错
+        if matches!(v, Val::Undefined | Val::Null) {
+            if seg.optional {
+                return Ok(Val::Undefined);
+            }
+            return Err(runtime(&format!(
+                "读取 `{}` 时基座是 null/undefined（JS 会抛 TypeError）",
+                seg.name
+            )));
+        }
+        v = match v {
+            Val::Obj(d) => d.get(&seg.name).map_or(Val::Undefined, val_of),
+            Val::Arr(_) => return Err(runtime(&format!("数组没有属性 `{}`", seg.name))),
+            // 原始类型装箱后没有业务属性
+            _ => Val::Undefined,
+        };
+    }
+    Ok(v)
+}
+
+/// 单段成员访问，`?.` 时基座为空直接返回 `undefined`。
+fn lookup<'a, D: Data<'a>>(v: Val<'a, D>, name: &str, optional: bool) -> Result<Val<'a, D>, Error> {
+    match v {
+        Val::Obj(d) => Ok(d.get(name).map_or(Val::Undefined, val_of)),
+        Val::Undefined | Val::Null => {
+            if optional {
+                Ok(Val::Undefined)
+            } else {
+                Err(runtime(&format!(
+                    "读取 `{name}` 时基座是 null/undefined（JS 会抛 TypeError）"
+                )))
+            }
+        }
+        // 原始类型被 JS 装箱后没有业务属性，一律 undefined
+        Val::Str(_) | Val::Num(_) | Val::Bool(_) => Ok(Val::Undefined),
+        Val::Arr(_) => Err(runtime(&format!("数组没有属性 `{name}`"))),
+    }
+}
+
+fn index_into<'a, D: Data<'a>>(
+    base: Val<'a, D>,
+    index: Val<'a, D>,
+    optional: bool,
+) -> Result<Val<'a, D>, Error> {
+    match (base, index) {
+        (Val::Arr(d), Val::Num(n)) => {
+            if n < 0.0 || n.fract() != 0.0 {
+                return Ok(Val::Undefined);
+            }
+            Ok(d.at(n as usize).map_or(Val::Undefined, val_of))
+        }
+        (Val::Obj(d), Val::Str(s)) => Ok(d.get(s).map_or(Val::Undefined, val_of)),
+        (Val::Str(s), Val::Num(n)) => {
+            if n < 0.0 || n.fract() != 0.0 {
+                return Ok(Val::Undefined);
+            }
+            Ok(utf16_char_at(s, n as usize).map_or(Val::Undefined, Val::Str))
+        }
+        (Val::Undefined | Val::Null, _) if optional => Ok(Val::Undefined),
+        (Val::Undefined | Val::Null, _) => Err(runtime("对 null/undefined 取下标")),
+        (Val::Arr(_), _) => Err(runtime("数组下标必须是整数")),
+        (Val::Obj(_), _) => Err(runtime("对象下标必须是字符串")),
+        _ => Ok(Val::Undefined),
+    }
+}
+
+fn utf16_char_at(s: &str, idx: usize) -> Option<&str> {
+    let mut pos = 0usize;
+    for (byte, ch) in s.char_indices() {
+        if pos == idx {
+            let end = byte + ch.len_utf8();
+            return s.get(byte..end);
+        }
+        pos += ch.len_utf16();
+    }
+    None
+}
+
+fn call_method<'a, D: Data<'a>>(
+    base: Val<'a, D>,
+    method: Method,
+    optional: bool,
+    arg: Val<'a, D>,
+) -> Result<Val<'a, D>, Error> {
+    if matches!(base, Val::Undefined | Val::Null) && optional {
+        return Ok(Val::Undefined);
+    }
+    match base {
+        Val::Str(s) => {
+            let Some(needle) = to_js_string(&arg) else {
+                return Err(runtime("字符串方法的参数不能是数组/对象"));
+            };
+            match method {
+                Method::Includes => Ok(Val::Bool(s.contains(needle.as_ref()))),
+                Method::IndexOf => Ok(Val::Num(match s.find(needle.as_ref()) {
+                    Some(byte) => semantics::utf16_len(&s[..byte]) as f64,
+                    None => -1.0,
+                })),
+                Method::Some => Err(runtime("`.some` 只能用于数组")),
+            }
+        }
+        Val::Arr(d) => match method {
+            Method::Includes => {
+                for i in 0..d.len() {
+                    let Some(el) = d.at(i) else { continue };
+                    if semantics::strict_eq(&val_of(el), &arg) {
+                        return Ok(Val::Bool(true));
+                    }
+                }
+                Ok(Val::Bool(false))
+            }
+            Method::IndexOf => {
+                for i in 0..d.len() {
+                    let Some(el) = d.at(i) else { continue };
+                    if semantics::strict_eq(&val_of(el), &arg) {
+                        return Ok(Val::Num(i as f64));
+                    }
+                }
+                Ok(Val::Num(-1.0))
+            }
+            Method::Some => Err(runtime("`.some` 走独立节点")),
+        },
+        Val::Undefined | Val::Null => Err(runtime("对 null/undefined 调用方法")),
+        _ => Err(runtime("基座不是数组或字符串")),
+    }
+}

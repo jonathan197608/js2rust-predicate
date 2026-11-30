@@ -71,6 +71,12 @@ impl<'a> Data<'a> for AnyVal<'a> {
 如果只返回 `&str`（绑在 `&self` 上），游标一旦被重新赋值（路径下钻时必然发生），
 借出的字符串就活不过下一次赋值。
 
+写这个 impl 时要用**协变形态**，这样"短借用的 `Program`"也能配"长生命周期的数据"：
+
+```rust,ignore
+impl<'a, 'x: 'a> Data<'a> for AnyVal<'x> { /* ... */ }
+```
+
 ## 语法契约
 
 **支持**（覆盖业务语料的全部形态）：
@@ -85,7 +91,7 @@ impl<'a> Data<'a> for AnyVal<'a> {
 | 语句 | `const`/`let`/`var x = expr;` 多条，末条表达式为结果 |
 | 调用白名单 | `.includes(x)`、`.some(c => expr)`、`.indexOf(x)`、`Array.isArray(x)`、`parseInt(x)` |
 | 属性 | `.length` |
-| 模板字面量 | 反引号 + `${expr}` |
+| 模板字面量 | 反引号 + `${expr}`；**当前仅支持常量片段**（运行期拼接待 M4 用 arena 补上，非常量片段回 `Unsupported`） |
 
 **明确不支持**，编译期返回 `ErrorKind::Unsupported` 并给 `offset`：
 
@@ -111,6 +117,7 @@ impl<'a> Data<'a> for AnyVal<'a> {
 | `.length` | 字符串按 UTF-16 码元（emoji 计 2），数组按元素数 |
 | `.some` | 回调参数进独立槽位，不污染外层绑定 |
 | `parseInt` | 跳过前导空白、可选正负号、取连续十进制前缀；无数字 → `NaN` |
+| `?.` | 只在基座为 `null`/`undefined` 时整条链短路成 `undefined`；键缺失只产生 `undefined`，后续段继续按 JS 抛错 |
 | 字符串比较 `a < b` | 按 Unicode 码点序；与 JS 的 UTF-16 码元序在非 BMP 字符上可能不同（语料未覆盖） |
 | 运行期类型错误 | 如 `undefined.includes(x)` → `ErrorKind::Runtime` |
 
@@ -124,8 +131,17 @@ impl<'a> Data<'a> for AnyVal<'a> {
 ## 性能定位
 
 设计目标：**150–400 ns / 行**（同类数据规模下），相对"每行拼 JS 源码 + 引擎解析执行"的
-微秒级是 1–2 个数量级。这里给的是设计目标而非承诺，M4 会用 criterion 出基准，
-并把数字写进 CHANGELOG。
+微秒级是 1–2 个数量级。
+
+冒烟实测（Apple Silicon，`cargo run --release --example bench`，4 条子句 + 一次
+`.includes` + 一次 `?.` 链，200k 行）：
+
+| 项 | 实测 |
+|---|---|
+| 单行求值 | **189 ns/行** |
+| `compile` 稳态 | **2.2 µs/次**（121 条表达式启动预热 ≈ 0.27 ms） |
+
+M4 会换成 criterion，并用计数 allocator 验证"求值零堆分配"。
 
 关键点：
 
@@ -146,13 +162,11 @@ impl<'a> Data<'a> for AnyVal<'a> {
 |---|---|---|
 | M0 | 仓库骨架、CI、LICENSE、`forbid(unsafe_code)` | 完成 |
 | M1 | 值模型 `Kind`/`Data`、`Error`、语义层 + 单测 | 完成 |
-| M2 | lexer + Pratt parser + 语法契约（支持/拒绝两类各一组测试） | 待做 |
-| M3 | 编译期优化（常量折叠/路径预绑定/集合特化）+ `Program::eval` | 待做 |
-| M4 | criterion 基准、`examples/serde_json_adapter.rs` | 待做 |
+| M2 | lexer + Pratt parser + 语法契约（支持/拒绝两类各一组测试） | 完成 |
+| M3 | 编译期优化（常量折叠/路径预绑定/字面量数组特化）+ `Program::eval` | 完成 |
+| M4 | criterion 基准、零分配计数、`examples/serde_json_adapter.rs` | 进行中（冒烟基准已有） |
 | M5 | 审计闭环（业务语料零差异） | 待做 |
 | M6 | 发布 crates.io | 待做 |
-
-0.1.0 之前的 API 仍可能调整；`compile` / `Program` 在 M2–M3 出现。
 
 ## License
 
