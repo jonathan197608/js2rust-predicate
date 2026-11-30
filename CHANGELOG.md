@@ -27,8 +27,8 @@
 - `M4` 字面量数组两档常量表（`src/set.rs`）：元素支持**字符串与数字**（同类型），≤31 元素编译期排序 + 二分，
   ≥32 元素转哈希（自实现 FxHasher，绕开 SipHash）；整数走 `i64` 比较，避免十位以上数字的 `f64` 精度问题。
   唯一判等语义：类型敏感严格相等（`[22].includes("22")` 为 false）。
-- `M4` 分层基准 `examples/bench.rs`：4 子句混合 **160–190 ns/行**、单 `.includes`（3/25/40 元素）**22–34 ns/行**，
-  计数 allocator 实测 200k 行**热路径 0 次分配**。
+- `M4` 分层基准 `examples/bench.rs`：4 子句混合 **135 ns/行**、单 `.includes`（3/25/40 元素）**26–33 ns/行**，
+  计数 allocator 实测 200k 行**热路径 0 次分配**（2026-11-30 Apple Silicon 复测）。
 - `M5` 审计闭环（`audit/`，`publish = false`）：从仓库提取 124 条 `@filter` 语料；
   用 **rquickjs 0.6.2**（生产 pin）复刻 `directive.rs` 的拼接与逐行 `eval::<bool>` 做 goldens；
   派生行生成器按字段值域扫描 + 字段对组合，每表达式最多 160 行、12 组 params。
@@ -49,13 +49,28 @@
 - 测试：`tests/chain_api.rs` 8 条（外部视角）+ `chain`/`nulls` 模块内 25 条，
   总数 36 → 93；`examples/chain_check.rs` 演示 codegen 侧的完整调用链。
 
+### Fixed（发布审计）
+
+- **`typeof` 扫描补上括号形态**：`typeof (item.a) === 'undefined'` 与 `(typeof item.a) === 'undefined'`
+  原先漏判，合并模型下会静默放行；现在按括号深度识别操作数内的比较与外层比较。
+- **`typeof` 扫描不再跨逻辑运算**：`typeof item.a && item.b === 'undefined'` 原先误报 `E_NULL_STRICT`，
+  现在遇 `&&`/`||` 收手。
+- **命名补齐 Rust 2024 保留字**：`gen`/`try`/`box`/`typeof` 等 14 个保留字原先会生成非法 `fn` 名，
+  现在统一加 `_v`；`fooBAR` → `foo_bar`、`XMLHttpRequest` → `xml_http_request`。
+- **常量下标不再饱和**：`chain::plan` 对 ≥2^32 的数组下标直接折成 `undefined`，不再产出 `usize::MAX`。
+- **`parseInt` 数值实参按 JS 语义**：先 `String(n)` 再取十进制前缀，`parseInt(1e21)` 与 `parseInt(1e-7)` 均为 `1`。
+- **非 BMP 中间码元显式报错**：JS 会返回孤立代理，Rust `str` 无法表达；
+  `"😀"[1]` 从错误的 `undefined` 改为 `ErrorKind::Unsupported`，并在 README 标注。
+- 文档与 CI：对齐性能数字、`compile.rs` 模板注释、发布 workflow 的 token 传入方式。
+
 ### Fixed（第三轮评审，检查 API 自身）
 
 - **命名键补齐类型**：`assign_names` 原先把 `item.a.b` 在 `b: Option<T>` 与 `b: T` 下判成同一条链，
   会生成同名但返回类型不同的 accessor（直接编译失败）。键改为「基座 + 基座可空性 + 每段形态/可选标记/类型」。
 - **`Base::Local` 带变量名**：诊断与 `/// js:` 注释从占位符 `local.b` 变成 `row.b`，整改建议可直接照抄。
 - **`typeof … === "undefined"` 的扫描改为边界感知**：原先固定回看 5 个记号，`typeof item.myself.code === "undefined"`
-  直接漏判，且会跨过逗号误判隔壁表达式；现在按本表达式内的第一个 `===`/`!==` 判，遇 `,` `;` `)` `}` 收手。
+  直接漏判，且会跨过逗号误判隔壁表达式；现在按本表达式内的第一个 `===`/`!==` 判，遇 `,` `;` `&&` `||` 收手，
+  括号按深度处理（后续发布审计补齐了括号形态）。
 - **空链的 Option 性**：`plan(&Chain{segs: []})` 原先恒 `returns_option == false`，与「基座可空」矛盾，已改为取基座可空性。
 - 新增 `chain::check_method`：非白名单方法直接给出 `E_CHAIN_HAS_CALL` 诊断，省掉调用方手拼。
 - `used` 名单由 `Vec` 线性扫描改 `BTreeSet`，长链集下命名分配从 O(n²) 降到 O(n log n)。
@@ -76,7 +91,7 @@
 - 清理残余 panic 点：`lexer` 两处 `unwrap`、`compile` 两处 `unreachable!`、
   `parser` 的记号下标直取；`Error::shift` 改用 `saturating_add`。
 
-### Fixed（第二轮代码审计）
+### Fixed（第二轮代码审计，续）
 
 - `.some` 回调参数不再污染外层绑定：参数查找改反向（内层优先），解析完回退作用域栈；
   此前 `const x = ...; list.some(x => ...)` 会命中错误的槽位，`some(x => x === 1)` 与 JS 相反。

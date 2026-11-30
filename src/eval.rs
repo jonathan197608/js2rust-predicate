@@ -218,8 +218,12 @@ fn eval_node<'a, D: Data<'a>>(
             let v = eval_node(inner, cx, slots)?;
             let n = match v {
                 Val::Str(s) => semantics::parse_int(s),
-                // JS 先字符串化再取数字前缀：`parseInt(1.9)` → 1，`parseInt(Infinity)` → NaN
-                Val::Num(n) if n.is_finite() => n.trunc(),
+                // JS 先字符串化再取数字前缀：`parseInt(1.9)` → 1，
+                // `parseInt(1e21)` → 1（`String(1e21)` 是 "1e+21"），`parseInt(Infinity)` → NaN
+                Val::Num(n) if n.is_finite() => {
+                    let text = format_num(n);
+                    semantics::parse_int(&text)
+                }
                 // JS `parseInt(true)` 先转字符串 "true" 再取数字前缀，得到 NaN
                 _ => f64::NAN,
             };
@@ -358,7 +362,15 @@ fn index_into<'a, D: Data<'a>>(
             if n < 0.0 || n.fract() != 0.0 {
                 return Ok(Val::Undefined);
             }
-            Ok(utf16_char_at(s, n as usize).map_or(Val::Undefined, Val::Str))
+            match utf16_char_at(s, n as usize) {
+                Utf16At::Char(c) => Ok(Val::Str(c)),
+                Utf16At::None => Ok(Val::Undefined),
+                // JS 会返回孤立代理码元 "\ud800" 一类字符串，Rust 的 str 无法表示
+                Utf16At::Surrogate => Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "非 BMP 字符的 UTF-16 中间码元是孤立代理，无法用 Rust str 表示",
+                )),
+            }
         }
         (Val::Undefined | Val::Null, _) if optional => Ok(Val::Undefined),
         (Val::Undefined | Val::Null, _) => Err(runtime("对 null/undefined 取下标")),
@@ -381,16 +393,32 @@ fn canonical_index(s: &str) -> Option<usize> {
     s.parse::<usize>().ok()
 }
 
-fn utf16_char_at(s: &str, idx: usize) -> Option<&str> {
+enum Utf16At<'a> {
+    /// 完整字符的借用切片。
+    Char(&'a str),
+    /// 落在代理对中间：JS 返回孤立代理，Rust `str` 无法表达。
+    Surrogate,
+    /// 越界。
+    None,
+}
+
+fn utf16_char_at(s: &str, idx: usize) -> Utf16At<'_> {
     let mut pos = 0usize;
     for (byte, ch) in s.char_indices() {
         if pos == idx {
             let end = byte + ch.len_utf8();
-            return s.get(byte..end);
+            return match s.get(byte..end) {
+                Some(c) => Utf16At::Char(c),
+                None => Utf16At::None,
+            };
         }
-        pos += ch.len_utf16();
+        let units = ch.len_utf16();
+        if units == 2 && pos < idx && idx < pos + units {
+            return Utf16At::Surrogate;
+        }
+        pos += units;
     }
-    None
+    Utf16At::None
 }
 
 fn call_method<'a, D: Data<'a>>(

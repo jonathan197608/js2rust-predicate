@@ -5,7 +5,7 @@
 //! 1. **路径预绑定**：`item.profile.code` 折成 `[item, "profile", "code"]`，求值不再切字符串；
 //! 2. **字面量数组特化**：`["a","b"].includes(x)` → 编译期排序常量表（≤31 元素二分、≥32 哈希）；
 //! 3. **常量折叠**：`!true`、`true && x` 之类直接折掉；
-//! 4. **模板字面量**：仅当全部片段为常量时折叠为常量字符串（运行期拼接会在 M4 用 arena 补上）。
+//! 4. **模板字面量**：仅当全部片段为常量时折叠为常量字符串；运行期片段按契约返回 `Unsupported`。
 //!
 //! 编译失败的表达式不会进 `Program`，因此求值路径可以假设结构合法。
 
@@ -329,7 +329,7 @@ fn build(e: &Expr) -> Result<Node, Error> {
                     Node::Const(ConstVal::Undefined) => out.push_str("undefined"),
                     _ => {
                         return Err(unsupported(
-                            "模板字面量目前只支持常量片段（运行期拼接在 M4 补上）",
+                            "模板字面量目前只支持常量片段，运行期拼接不在契约内",
                         ));
                     }
                 }

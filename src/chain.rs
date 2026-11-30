@@ -43,6 +43,10 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+/// JS 数组下标上界（2^32）：达到或超过它就不是数组索引，取值为 `undefined`。
+/// 同时防止 `f64 as usize` 在巨大常量上饱和到 `usize::MAX`。
+const MAX_ARRAY_INDEX: f64 = 4_294_967_296.0;
+
 /// 链的基座。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Base<'s> {
@@ -441,9 +445,9 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
     let mut constant_undefined = false;
 
     for (i, seg) in chain.segs.iter().enumerate() {
-        // 负数或非整数下标在数组上恒为 undefined（4.1），整条链直接折成常量
+        // 负数、非整数或超出数组下标上界的常量在数组上恒为 undefined（4.1），整条链直接折成常量
         if let SegKind::ConstIndex(k) = seg.kind {
-            if k.is_nan() || k < 0.0 || k.fract() != 0.0 {
+            if k.is_nan() || k < 0.0 || k.fract() != 0.0 || k >= MAX_ARRAY_INDEX {
                 constant_undefined = true;
                 break;
             }
@@ -739,12 +743,22 @@ fn base_name(chain: &Chain<'_>) -> String {
     out
 }
 
-/// camelCase → snake_case；非标识符字符折成 `_`（中文/符号字段名不会打断命名）。
+/// camelCase / PascalCase / 全大写缩写 → snake_case；非标识符字符折成 `_`。
+///
+/// 只有「上个字母是小写/数字」或「大写字母后跟小写字母（缩写边界）」才插下划线，
+/// 因此 `fooBAR` → `foo_bar`、`XMLHttpRequest` → `xml_http_request`。
 fn snake(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len() + 4);
-    for (i, c) in s.char_indices() {
+    for (i, &c) in chars.iter().enumerate() {
         if c.is_ascii_uppercase() {
-            if i > 0 {
+            let prev = i.checked_sub(1).map(|j| chars[j]);
+            let next = chars.get(i + 1).copied();
+            let boundary = i > 0
+                && (prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+                    || (prev.is_some_and(|p| p.is_ascii_uppercase())
+                        && next.is_some_and(|n| n.is_ascii_lowercase())));
+            if boundary {
                 out.push('_');
             }
             out.push(c.to_ascii_lowercase());
@@ -823,6 +837,22 @@ fn reserved(name: &str) -> bool {
         "to_string",
         "serialize",
         "deserialize",
+        // Rust 2018/2021 的未来保留字与 edition 2024 新增保留字：
+        // 这些名字不能作为 fn 名，漏掉会让 codegen 生成的代码编译失败
+        "Self",
+        "abstract",
+        "become",
+        "box",
+        "do",
+        "final",
+        "macro",
+        "override",
+        "priv",
+        "typeof",
+        "unsized",
+        "virtual",
+        "try",
+        "gen",
     ];
     RESERVED.contains(&name)
 }
@@ -1088,6 +1118,12 @@ mod tests {
         let ok = [Segment::const_index(3.0, SegType::Present, false)];
         let p = plan(&Chain::item(&ok));
         assert_eq!(p.steps(), &[Step::Index(3)]);
+
+        // 超出 JS 数组下标上界：不能饱和成 usize::MAX
+        let huge = [Segment::const_index(1e300, SegType::Present, false)];
+        let p = plan(&Chain::item(&huge));
+        assert!(p.is_constant_undefined());
+        assert!(p.steps().is_empty());
     }
 
     #[test]
@@ -1152,9 +1188,25 @@ mod tests {
 
     #[test]
     fn camel_case_becomes_snake() {
-        let segs = [seg("orderProductName", SegType::Present, false)];
-        let names = assign_names(&[Chain::item(&segs)]).unwrap();
-        assert_eq!(names[0].fn_name(), "order_product_name");
+        for (field, want) in [
+            ("orderProductName", "order_product_name"),
+            ("fooBAR", "foo_bar"),
+            ("XMLHttpRequest", "xml_http_request"),
+            ("a_b", "a_b"),
+        ] {
+            let segs = [seg(field, SegType::Present, false)];
+            let names = assign_names(&[Chain::item(&segs)]).unwrap();
+            assert_eq!(names[0].fn_name(), want, "字段 {field}");
+        }
+    }
+
+    #[test]
+    fn rust_2024_reserved_names_get_suffix() {
+        for field in ["gen", "try", "box", "typeof", "do", "macro"] {
+            let segs = [seg(field, SegType::Present, false)];
+            let names = assign_names(&[Chain::item(&segs)]).unwrap();
+            assert_eq!(names[0].fn_name(), format!("{field}_v"), "字段 {field}");
+        }
     }
 
     #[test]

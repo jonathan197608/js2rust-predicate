@@ -570,3 +570,31 @@ fn optional_index_short_circuits() {
     let q = compile("item.miss?.[0] === undefined").unwrap();
     assert!(q.eval(obj(&[]), None).unwrap());
 }
+
+#[test]
+fn parse_int_on_numbers_follows_js_stringification() {
+    // Node: parseInt(1e21) === 1, parseInt(1e-7) === 1, parseInt(1.9) === 1
+    for (src, want) in [
+        ("parseInt(1e21) === 1", true),
+        ("parseInt(1e-7) === 1", true),
+        ("parseInt(1.9) === 1", true),
+        ("parseInt(1e21) === 1e21", false),
+    ] {
+        let p = compile(src).unwrap();
+        assert_eq!(p.eval(obj(&[]), None).unwrap(), want, "{src}");
+    }
+}
+
+#[test]
+fn surrogate_middle_index_is_explicitly_unsupported() {
+    // JS: "😀"[1] 是孤立高代理 "\ude00"；Rust str 无法表达，改为显式报错
+    let p = compile("item[1] === undefined").unwrap();
+    let err = p.eval(Json::Str("😀"), None).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+
+    let q = compile("item[0] === '😀'").unwrap();
+    assert!(q.eval(Json::Str("😀"), None).unwrap());
+
+    let r = compile("item[2] === undefined").unwrap();
+    assert!(r.eval(Json::Str("😀"), None).unwrap());
+}

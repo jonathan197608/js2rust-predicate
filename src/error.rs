@@ -7,7 +7,7 @@ use std::fmt;
 pub enum ErrorKind {
     /// 词法/语法错误。
     Syntax,
-    /// 语法属于契约之外（正则、循环、函数、`Date` 等）。
+    /// 语法或取值属于契约之外（正则、循环、函数、`Date`、无法用 `str` 表达的孤立代理等）。
     Unsupported,
     /// 类型不匹配，如对非数组调用 `.includes` 之外的情形。
     Type,

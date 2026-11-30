@@ -168,14 +168,19 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
             }
             // `typeof x === "undefined"`：往后找同层级的 `=== "undefined"`
             Tok::Ident("typeof") => {
-                // 往后找本表达式内第一个 `===` / `!==`，遇到边界就收手——
-                // 固定窗口在长成员链上会漏判，也会跨过逗号误判隔壁表达式
+                // 固定窗口会漏判长成员链，也会跨过逗号/逻辑运算误判隔壁表达式。
+                // 括号深度用来区分「typeof 操作数内部的括号」与「包住整个 typeof
+                // 表达式的括号」：`typeof (a) === ...` 与 `(typeof a) === ...` 都要认，
+                // 但 `typeof (a === 'undefined')` 里的 `===` 属于操作数内部，不能认。
+                let mut depth = 0i32;
                 for k in 1..=MAX_TYPEOF_LOOKAHEAD {
                     let Some(t) = tokens.get(i + k) else {
                         break;
                     };
                     match t.tok {
-                        Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3) => {
+                        Tok::LParen | Tok::LBracket => depth += 1,
+                        Tok::RParen | Tok::RBracket => depth = (depth - 1).max(0),
+                        Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3) if depth == 0 => {
                             let is_undefined = matches!(
                                 tokens.get(i + k + 1).map(|t| &t.tok),
                                 Some(Tok::Str(s)) if s.as_ref() == "undefined"
@@ -185,14 +190,12 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                             }
                             break;
                         }
-                        Tok::Comma
-                        | Tok::Semi
-                        | Tok::RParen
-                        | Tok::RBrace
+                        Tok::Comma if depth == 0 => break,
+                        Tok::Semi
                         | Tok::LBrace
-                        | Tok::Eof => {
-                            break;
-                        }
+                        | Tok::RBrace
+                        | Tok::Op(Op::AndAnd | Op::OrOr | Op::Assign)
+                        | Tok::Eof => break,
                         _ => {}
                     }
                 }
@@ -304,6 +307,31 @@ mod tests {
         // 逗号是边界，不能跨到隔壁表达式
         let src = "typeof item.a, b === 'undefined'";
         assert!(scan(src).unwrap().is_empty());
+    }
+
+    #[test]
+    fn typeof_detection_survives_parentheses() {
+        for src in [
+            "typeof (item.a) === 'undefined'",
+            "(typeof item.a) === 'undefined'",
+            "typeof ((item.a)) !== 'undefined'",
+        ] {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!(found[0].form(), NullForm::TypeofUndefined, "{src}");
+        }
+
+        // 比较符在 typeof 操作数内部，不是对 typeof 结果的判别
+        assert!(scan("typeof (item.a === 'undefined')").unwrap().is_empty());
+    }
+
+    #[test]
+    fn typeof_does_not_cross_logical_operators() {
+        let src = "typeof item.a && item.b === 'undefined'";
+        assert!(scan(src).unwrap().is_empty());
+        let src = "typeof item.a || item.b !== null";
+        assert_eq!(scan(src).unwrap().len(), 1); // 右值的 `!== null` 仍应识别
+        assert_eq!(scan(src).unwrap()[0].form(), NullForm::StrictNull);
     }
 
     #[test]
