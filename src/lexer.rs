@@ -416,7 +416,7 @@ fn push_literal<'a>(
 /// 字面片段：有转义就解码成自有字符串，否则直接借用源码切片。
 ///
 /// 字符串字面量与模板片段共用这一处，避免"解码 / 借用"的分叉写两遍。
-fn lit<'a>(raw: &'a str, offset: usize, escaped: bool) -> Result<Cow<'a, str>, Error> {
+fn lit(raw: &str, offset: usize, escaped: bool) -> Result<Cow<'_, str>, Error> {
     if escaped {
         Ok(Cow::Owned(decode_escapes(raw, offset)?))
     } else {

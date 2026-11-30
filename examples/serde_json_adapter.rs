@@ -116,19 +116,19 @@ fn gql_obj(pairs: &[(&str, GqlValue)]) -> GqlValue {
 }
 
 fn main() {
-    // 行（GraphQL 侧）：status.status_id = 30，code = "营业停复机"
-    let status = gql_obj(&[("status_id", GqlValue::Number(30.0))]);
+    // 行（GraphQL 侧）：state.value = 31，code = "type_c"
+    let state = gql_obj(&[("value", GqlValue::Number(31.0))]);
     let row = gql_obj(&[
-        ("status", status),
-        ("code", GqlValue::String("营业停复机".into())),
+        ("state", state),
+        ("code", GqlValue::String("type_c".into())),
     ]);
 
     // 参数（JSON 侧）：客户端传的 $params 字符串解析出来的值
     let params: serde_json::Value =
-        serde_json::from_str(r#"{"codes":["营业停复机","托收签约"]}"#).unwrap();
+        serde_json::from_str(r#"{"codes":["type_c","type_b"]}"#).unwrap();
 
     // 表达式同时引用两侧：数字字面量数组 + params 里的数组
-    let expr = "item.status.status_id !== 0 && params.codes.includes(item.code)";
+    let expr = "item.state.value !== 0 && params.codes.includes(item.code)";
     let p = compile(expr).expect("compile");
 
     let hit = p
@@ -138,10 +138,10 @@ fn main() {
     println!("命中:   {hit}");
 
     // 换一个不匹配的行，确认是否定分支也走通
-    let status2 = gql_obj(&[("status_id", GqlValue::Number(0.0))]);
+    let state2 = gql_obj(&[("value", GqlValue::Number(0.0))]);
     let row2 = gql_obj(&[
-        ("status", status2),
-        ("code", GqlValue::String("托收签约".into())),
+        ("state", state2),
+        ("code", GqlValue::String("type_b".into())),
     ]);
     let miss = p
         .eval(AnyVal::Gql(&row2), Some(AnyVal::Json(&params)))

@@ -117,15 +117,15 @@ fn report(name: &str, expr: &str, row: Json<'_>, params: Option<Json<'_>>) {
 }
 
 fn main() {
-    // 形态 1：4 子句混合谓词（现状最典型的写法）
-    let sid = [("status_id", Json::Num(2.0))];
-    let status = Json::Obj(&sid);
-    let phone_kv = [("xf_phone", Json::Str("138"))];
-    let myself = Json::Obj(&phone_kv);
+    // 形态 1：4 子句混合谓词
+    let sid = [("value", Json::Num(2.0))];
+    let state = Json::Obj(&sid);
+    let phone_kv = [("phone", Json::Str("acct"))];
+    let profile = Json::Obj(&phone_kv);
     let row_kv = [
-        ("status", status),
+        ("state", state),
         ("code", Json::Str("ABC")),
-        ("myself", myself),
+        ("profile", profile),
     ];
     let row = Json::Obj(&row_kv);
     let codes = [Json::Str("XYZ"), Json::Str("ABC")];
@@ -133,29 +133,29 @@ fn main() {
     let params = Json::Obj(&params_kv);
     report(
         "4 子句混合",
-        "item.status.status_id !== 0 && item.status.status_id !== 1 \
-         && params.codes.includes(item.code) && item.myself?.xf_phone !== ''",
+        "item.state.value !== 0 && item.state.value !== 1 \
+         && params.codes.includes(item.code) && item.profile?.phone !== ''",
         row,
         Some(params),
     );
 
-    // 形态 2：25 个数字的 `.includes`（语料最长形态，二分档）
-    let st = [("status_id", Json::Num(30.0))];
-    let status = Json::Obj(&st);
-    let r2 = [("status", status)];
+    // 形态 2：25 个整数的 `.includes`（二分档）
+    let st = [("value", Json::Num(31.0))];
+    let state = Json::Obj(&st);
+    let r2 = [("state", state)];
     report(
         "25 数字 includes",
-        "[22,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,58,60,62,64,66,68,70,72]\
-         .includes(item.status.status_id)",
+        "[11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47,49,51,53,55,57,59]\
+         .includes(item.state.value)",
         Json::Obj(&r2),
         None,
     );
 
     // 形态 3：3 个字符串的 `.includes`（二分档）
-    let c = [("code", Json::Str("托收签约"))];
+    let c = [("code", Json::Str("type_b"))];
     report(
         "3 字符串 includes",
-        "[\"银行止付冻结\",\"托收签约\",\"营业停复机\"].includes(item.code)",
+        "[\"type_a\",\"type_b\",\"type_c\"].includes(item.code)",
         Json::Obj(&c),
         None,
     );

@@ -83,22 +83,22 @@ fn program_is_send_and_sync() {
 }
 
 #[test]
-fn status_id_predicate() {
-    let p = compile("item.status.status_id!==0 && item.status.status_id!==1").unwrap();
+fn value_predicate() {
+    let p = compile("item.state.value!==0 && item.state.value!==1").unwrap();
 
-    let sid0 = [("status_id", Json::Num(0.0))];
+    let sid0 = [("value", Json::Num(0.0))];
     let st0 = obj(&sid0);
-    let kv0 = [("status", st0)];
+    let kv0 = [("state", st0)];
     let row0 = obj(&kv0);
 
-    let sid1 = [("status_id", Json::Num(1.0))];
+    let sid1 = [("value", Json::Num(1.0))];
     let st1 = obj(&sid1);
-    let kv1 = [("status", st1)];
+    let kv1 = [("state", st1)];
     let row1 = obj(&kv1);
 
-    let sid2 = [("status_id", Json::Num(2.0))];
+    let sid2 = [("value", Json::Num(2.0))];
     let st2 = obj(&sid2);
-    let kv2 = [("status", st2)];
+    let kv2 = [("state", st2)];
     let row2 = obj(&kv2);
 
     assert!(!p.eval(row0, None).unwrap());
@@ -108,23 +108,23 @@ fn status_id_predicate() {
 
 #[test]
 fn optional_chain_short_circuits() {
-    let p = compile("item.myself?.xf_phone === '13800000000'").unwrap();
+    let p = compile("item.profile?.phone === 'acct-0001'").unwrap();
 
     let plain = [("code", Json::Str("A"))];
     let missing = obj(&plain);
-    // myself 整个缺失：`?.` 短路成 undefined，与字符串严格不等
+    // profile 整个缺失：`?.` 短路成 undefined，与字符串严格不等
     assert!(!p.eval(missing, None).unwrap());
 
-    let phone = [("xf_phone", Json::Str("13800000000"))];
-    let myself = obj(&phone);
-    let hit_kv = [("myself", myself)];
+    let phone = [("phone", Json::Str("acct-0001"))];
+    let profile = obj(&phone);
+    let hit_kv = [("profile", profile)];
     let hit = obj(&hit_kv);
     assert!(p.eval(hit, None).unwrap());
 }
 
 #[test]
 fn non_optional_chain_on_missing_base_errors() {
-    let p = compile("item.myself.xf_phone === '138'").unwrap();
+    let p = compile("item.profile.phone === 'acct'").unwrap();
     let plain = [("code", Json::Str("A"))];
     let missing = obj(&plain);
     let err = p.eval(missing, None).unwrap_err();
@@ -133,12 +133,12 @@ fn non_optional_chain_on_missing_base_errors() {
 
 #[test]
 fn literal_array_includes() {
-    let p = compile("[\"银行止付冻结\",\"托收签约\"].includes(item.code)").unwrap();
+    let p = compile("[\"type_a\",\"type_b\"].includes(item.code)").unwrap();
 
-    let code = [("code", Json::Str("托收签约"))];
+    let code = [("code", Json::Str("type_b"))];
     assert!(p.eval(obj(&code), None).unwrap());
 
-    let normal = [("code", Json::Str("正常"))];
+    let normal = [("code", Json::Str("ok"))];
     assert!(!p.eval(obj(&normal), None).unwrap());
 
     let null_code = [("code", Json::Null)];
@@ -193,10 +193,10 @@ fn length_and_some() {
     let none: [(&str, Json<'_>); 0] = [];
     assert!(!p.eval(obj(&none), None).unwrap());
 
-    let p = compile("item.arr?.some(x => x.status === 1)").unwrap();
+    let p = compile("item.arr?.some(x => x.state === 1)").unwrap();
 
-    let st0 = [("status", Json::Num(0.0))];
-    let st1 = [("status", Json::Num(1.0))];
+    let st0 = [("state", Json::Num(0.0))];
+    let st1 = [("state", Json::Num(1.0))];
     let el0 = obj(&st0);
     let el1 = obj(&st1);
     let items = [el0, el1];
@@ -326,41 +326,41 @@ fn template_with_const_parts() {
 
 #[test]
 fn numeric_literal_array_includes() {
-    // 语料形态：状态码集合判断（真实语料最长 25 个数字，见实施方案 1.4）
+    // 25 个整数元素：走 i64 比较 + 排序二分档
     let p = compile(
-        "[22,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,58,60,62,64,66,68,70,72]\
-         .includes(item.status.status_id)",
+        "[11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47,49,51,53,55,57,59]\
+         .includes(item.state.value)",
     )
     .unwrap();
 
-    let hits = [("status_id", Json::Num(30.0))];
+    let hits = [("value", Json::Num(31.0))];
     let st = obj(&hits);
-    let kv = [("status", st)];
+    let kv = [("state", st)];
     assert!(p.eval(obj(&kv), None).unwrap());
 
-    let miss = [("status_id", Json::Num(31.0))];
+    let miss = [("value", Json::Num(32.0))];
     let st2 = obj(&miss);
-    let kv2 = [("status", st2)];
+    let kv2 = [("state", st2)];
     assert!(!p.eval(obj(&kv2), None).unwrap());
 
-    // 类型敏感：字符串 "30" 不等于数字 30
-    let str_hit = [("status_id", Json::Str("30"))];
+    // 类型敏感：字符串 "31" 不等于数字 31
+    let str_hit = [("value", Json::Str("31"))];
     let st3 = obj(&str_hit);
-    let kv3 = [("status", st3)];
+    let kv3 = [("state", st3)];
     assert!(!p.eval(obj(&kv3), None).unwrap());
 }
 
 #[test]
 fn numeric_array_negation_and_dynamic_base() {
-    let p = compile("![0,1,2].includes(item.status.status_id)").unwrap();
-    let s2 = [("status_id", Json::Num(2.0))];
+    let p = compile("![0,1,2].includes(item.state.value)").unwrap();
+    let s2 = [("value", Json::Num(2.0))];
     let st = obj(&s2);
-    let kv = [("status", st)];
+    let kv = [("state", st)];
     assert!(!p.eval(obj(&kv), None).unwrap());
 
-    let s9 = [("status_id", Json::Num(9.0))];
+    let s9 = [("value", Json::Num(9.0))];
     let st2 = obj(&s9);
-    let kv2 = [("status", st2)];
+    let kv2 = [("state", st2)];
     assert!(p.eval(obj(&kv2), None).unwrap());
 }
 

@@ -10,7 +10,14 @@ readme = "README.md"
 documentation = "https://docs.rs/js2rust-predicate"
 keywords = ["javascript", "predicate", "filter", "dsl"]
 categories = ["parser-implementations"]
-include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]
+include = [
+  "src/**",
+  "tests/**",
+  "examples/**",
+  "README.md",
+  "CHANGELOG.md",
+  "LICENSE",
+]
 
 [dependencies]
 # 空：运行时零依赖
