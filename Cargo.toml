@@ -1,0 +1,25 @@
+[package]
+name = "js2rust-predicate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "Compile side-effect-free JavaScript predicates into a zero-allocation Rust evaluator"
+repository = "https://github.com/jonathan197608/js2rust-predicate"
+readme = "README.md"
+keywords = ["javascript", "predicate", "filter", "dsl"]
+categories = ["parser-implementations"]
+include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]
+
+[dependencies]
+# 空：运行时零依赖
+
+[dev-dependencies]
+# M4 基准与适配示例再引入 serde_json / criterion
+
+[workspace]
+members = [".", "audit"]
+default-members = ["."]
+
+[profile.release]
+opt-level = 3

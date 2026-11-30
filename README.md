@@ -1,0 +1,159 @@
+# js2rust-predicate
+
+Compile small, side-effect-free JavaScript predicates (the kind embedded in GraphQL
+directives such as `@filter(js: "...")`) into a pure-Rust evaluator: no JS engine,
+no runtime dependencies, no allocation per row.
+
+zero dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 · MSRV 1.85
+
+---
+
+## 定位
+
+把一段**无副作用的 JS 表达式**在启动期（或首次使用时）编译成 Rust 内部节点树，
+之后对每一行数据求值只做指针遍历与整数/字符串比较，不做解析、不做 JSON 序列化、
+不做内存分配。
+
+它只回答一个问题：`item` 和 `params` 满足这段 JS 条件吗？
+
+**它不做的事**：不实现 JS 引擎、不支持函数声明/循环/正则/`Date`/`Math`/赋值、
+不自带缓存、不解析 JSON、不感知 async-graphql 或任何具体数据类型。
+
+## 与 `js2rust` 的关系
+
+两者同名但不是同一件事，本 crate **不依赖** `js2rust`：
+
+| | `js2rust` (0.4.x) | `js2rust-predicate` |
+|---|---|---|
+| 定位 | 构建期 codegen 工具，把 JS 翻译成 Rust/Rhai 源码 | 运行期谓词求值库 |
+| 依赖 | 带 `rhai-rt` 等 feature，含多个 `translate_*` 二进制 | 运行时零依赖、无 feature |
+| 产出 | `.rs` 源文件 | 编译好的 `Program` 内存结构 |
+| 失败处理 | 生成的代码编译失败 | 编译期 `Error`，带 `offset` |
+
+## 用法
+
+`Program` 是不可变、`Send + Sync` 的，可 `Arc` 共享；缓存由调用方负责。
+
+```rust,ignore
+use js2rust_predicate::{compile, Data, Kind};
+
+// 启动期一次
+let program = compile("item.status.status_id !== 0 && params?.codes?.includes(item.code)")?;
+
+// 求值期每行一次
+let hit: bool = program.eval(row, Some(params))?;
+```
+
+### 一个适配器覆盖两种数据来源
+
+行数据和 `params` 往往来自不同库（`async_graphql::Value` 与 `serde_json::Value`），
+而 `eval` 只接受**一个** `D`，所以适配层要定义一个覆盖两者的枚举：
+
+```rust,ignore
+#[derive(Clone, Copy)]
+pub enum AnyVal<'a> {
+    Gql(&'a async_graphql::Value),
+    Json(&'a serde_json::Value),
+}
+
+impl<'a> Data<'a> for AnyVal<'a> {
+    fn kind(&self) -> Kind { /* 分支各自映射 */ }
+    fn get(&self, key: &str) -> Option<Self> { /* 分支各自取键，返回 AnyVal */ }
+    fn at(&self, i: usize) -> Option<Self> { /* ... */ }
+    fn len(&self) -> usize { /* ... */ }
+    fn as_str(&self) -> Option<&'a str> { /* 直接借用底层字符串，零拷贝 */ }
+    fn as_f64(&self) -> Option<f64> { /* ... */ }
+    fn as_bool(&self) -> Option<bool> { /* ... */ }
+}
+```
+
+`Data<'a>` 带生命周期是为了让 `as_str` 直接返回底层 `&'a str`——这是"求值零分配"的前提；
+如果只返回 `&str`（绑在 `&self` 上），游标一旦被重新赋值（路径下钻时必然发生），
+借出的字符串就活不过下一次赋值。
+
+## 语法契约
+
+**支持**（覆盖业务语料的全部形态）：
+
+| 类别 | 内容 |
+|---|---|
+| 字面量 | 数字（含负数）、字符串（单/双引号）、`true`/`false`/`null`、数组字面量 |
+| 标识符 | `item`、`params` |
+| 成员访问 | `.name`、`?.name`、`["name"]`、`[0]` |
+| 比较 | `===` `!==` `==` `!=` `>` `>=` `<` `<=` |
+| 逻辑 | `&&` `\|\|` `!` |
+| 语句 | `const`/`let`/`var x = expr;` 多条，末条表达式为结果 |
+| 调用白名单 | `.includes(x)`、`.some(c => expr)`、`.indexOf(x)`、`Array.isArray(x)`、`parseInt(x)` |
+| 属性 | `.length` |
+| 模板字面量 | 反引号 + `${expr}` |
+
+**明确不支持**，编译期返回 `ErrorKind::Unsupported` 并给 `offset`：
+
+正则、循环、函数声明、赋值语句、`new`、`Date`、`Math`、`typeof`、可选调用 `f?.()`、
+`map`/`filter`/`reduce`、白名单之外的任何方法、对象字面量、`instanceof`、`in`。
+
+## 语义表
+
+逐条都有单测（`src/semantics.rs`）。
+
+| 项 | 规则 |
+|---|---|
+| 缺失键 | `undefined`，**不等于** `null` |
+| `undefined !== 0` | `true`（类型不同） |
+| `undefined === undefined` | `true` |
+| `null == undefined` | `true`；`null === undefined` 为 `false` |
+| truthiness | `false`/`0`/`-0`/`""`/`null`/`undefined`/`NaN` → false；数组（含空数组）、对象 → true |
+| `===` | 先比类型，类型不同直接 false；数字按 f64（>2^53 有精度失真） |
+| `==` / `!=` | 仅覆盖原始类型：`null`/`undefined` 互等、数字↔字符串、布尔→数字 |
+| 数组/对象参与 `==` 或 `===` | 恒为 false（游标无法表达引用身份） |
+| `.includes` | 字符串 → 子串；数组 → 逐元素 `===` |
+| `.indexOf` | 字符串 → UTF-16 下标；数组 → 元素下标；未找到 `-1` |
+| `.length` | 字符串按 UTF-16 码元（emoji 计 2），数组按元素数 |
+| `.some` | 回调参数进独立槽位，不污染外层绑定 |
+| `parseInt` | 跳过前导空白、可选正负号、取连续十进制前缀；无数字 → `NaN` |
+| 字符串比较 `a < b` | 按 Unicode 码点序；与 JS 的 UTF-16 码元序在非 BMP 字符上可能不同（语料未覆盖） |
+| 运行期类型错误 | 如 `undefined.includes(x)` → `ErrorKind::Runtime` |
+
+## 上限与错误
+
+- 节点数 ≤ 1024、嵌套深度 ≤ 32，超出返回 `ErrorKind::Limit`（防止恶意表达式把编译期拖死）。
+- `Error` 分类：`Syntax`（写错）、`Unsupported`（契约外）、`Type`（类型不符）、
+  `Runtime`（复刻 JS 抛错）、`Limit`（超限）。
+- 求值期返回 `Err` 时，**是否 fail-closed 由调用方决定**，本 crate 不替调用方选择。
+
+## 性能定位
+
+设计目标：**150–400 ns / 行**（同类数据规模下），相对"每行拼 JS 源码 + 引擎解析执行"的
+微秒级是 1–2 个数量级。这里给的是设计目标而非承诺，M4 会用 criterion 出基准，
+并把数字写进 CHANGELOG。
+
+关键点：
+
+1. 编译一次，按行只做求值与树遍历；
+2. `enum Node` + `match`，不用 `Box<dyn Fn>`（后者 2–5 ns/节点且无法内联）；
+3. 常量折叠、路径预绑定、字面量数组预建 `HashSet`；
+4. 求值零分配：字符串借用、绑定进固定槽位数组。
+
+## 审计
+
+对外发布前要求：本地业务语料（**不入库**）全量零差异。语料与 harness 放在
+`audit/`（`publish = false`，`audit/corpus/` 已 gitignore），比对的是"值 + 错误类别"双对齐，
+而不是只比值。仓库内只提交脱敏后的通用 fixture。
+
+## 路线图
+
+| 里程碑 | 内容 | 状态 |
+|---|---|---|
+| M0 | 仓库骨架、CI、LICENSE、`forbid(unsafe_code)` | 完成 |
+| M1 | 值模型 `Kind`/`Data`、`Error`、语义层 + 单测 | 完成 |
+| M2 | lexer + Pratt parser + 语法契约（支持/拒绝两类各一组测试） | 待做 |
+| M3 | 编译期优化（常量折叠/路径预绑定/集合特化）+ `Program::eval` | 待做 |
+| M4 | criterion 基准、`examples/serde_json_adapter.rs` | 待做 |
+| M5 | 审计闭环（业务语料零差异） | 待做 |
+| M6 | 发布 crates.io | 待做 |
+
+0.1.0 之前的 API 仍可能调整；`compile` / `Program` 在 M2–M3 出现。
+
+## License
+
+MIT
