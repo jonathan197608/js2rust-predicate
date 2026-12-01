@@ -7,6 +7,7 @@
 //! cargo run -p audit --release -- compare --repo <znpt 仓库>
 //! cargo run -p audit --release -- nullish      # `??` 语法差分（不依赖仓库）
 //! cargo run -p audit --release -- strings      # `.startsWith`/`.endsWith` 差分
+//! TZ=Asia/Shanghai cargo run -p audit --release -- dates   # Date 差分（要求 +08:00）
 //! ```
 //!
 //! 语料与报告都不入库（`audit/corpus/`、`audit/reports/` 已 gitignore）。
@@ -14,6 +15,7 @@
 mod adapt;
 mod broad;
 mod compare;
+mod dates;
 mod extract;
 mod fuzz;
 mod legacy;
@@ -43,6 +45,9 @@ fn main() {
         "strings" => {
             std::process::exit(strings::run());
         }
+        "dates" => {
+            std::process::exit(dates::run());
+        }
         "broad" => {
             std::process::exit(broad::run());
         }
@@ -54,7 +59,7 @@ fn main() {
             std::process::exit(r);
         }
         other => {
-            eprintln!("未知子命令：{other}（可用：extract / compare / nullish / strings）");
+            eprintln!("未知子命令：{other}（可用：extract / compare / nullish / strings / dates）");
             std::process::exit(2);
         }
     }

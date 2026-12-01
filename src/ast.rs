@@ -25,6 +25,12 @@ pub(crate) enum BinOp {
     Or,
     /// `??`：左值为 null/undefined 时取右值，其余情况原样返回左值
     Nullish,
+    /// `-`：只在数值域成立（日期算术靠它）
+    Sub,
+    /// `*`
+    Mul,
+    /// `/`
+    Div,
     Eq3,
     Ne3,
     Eq2,
@@ -45,6 +51,8 @@ pub(crate) enum Method {
     StartsWith,
     /// `.endsWith(x)`：纯后缀比较，只支持一个参数
     EndsWith,
+    /// `.getTime()`：日期表达式的恒等取数，无参数
+    GetTime,
 }
 
 /// 白名单全局函数。
@@ -114,4 +122,10 @@ pub(crate) enum Expr {
     Template(Vec<Expr>),
     /// `.some` 的回调参数与函数体
     Arrow { slot: u16, body: Box<Expr> },
+    /// `new Date()` / `new Date(x)`：字面量参数，`None` 取当前时刻
+    DateNew(Option<Box<Expr>>),
+    /// `Date.now()`
+    DateNow,
+    /// `Math.floor(x)`
+    MathFloor(Box<Expr>),
 }

@@ -2,6 +2,32 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.5] - 2026-12-01
+
+### Added（Date 内建对象与算术）
+
+- **`Date`**：`new Date()`（当前时刻）、`new Date(str)`、`new Date(num)`、
+  `new Date(null)`（=0）、`new Date(bool)`、`Date.now()`、`.getTime()`。日期在
+  `Program` 内部按毫秒数数值建模，无分配。`.getTime()` 只允许作用于
+  `new Date(...)`/`Date.now()`，其它基座编译期 `Unsupported`（否则 `item.a.getTime()`
+  在 JS 抛 TypeError、这里会静默恒等，属 fail-open）。
+- **ISO 解析**：`YYYY-MM-DD[ T]HH:MM[:SS[.mmm]][Z|±HH:MM]`。纯日期按 UTC 零点
+  （ECMAScript date-only 规则），带时间且无时区后缀按 `+08:00`（部署时区固定），
+  `Z`/`±HH:MM` 生效，秒以下截断到毫秒。空串/非 ISO 形态/非法日历日 → `NaN`，
+  之后与任何值比较恒 `false`。
+- **算术**：`-`、`*`、`/`，双侧 `ToNumber` 后按 f64 计算；`x/0` → `±Inf`、
+  `0/0` → `NaN`，与 JS 一致。`+`、`%` 仍契约外。
+- **`Math.floor`**：线性/相对窗口计算需要，只开放这一个方法。
+- **审计**：新增 `audit dates`（16 条站点形态 × 22 行 × 2 组 params = 704 组）与
+  rquickjs 0.6.2 逐行对拍：硬差异 0；另单列 19 组「已知宽容差异」——quickjs 对
+  非法日历日做溢出滚动（`2024-02-30` → 3/1），本 crate 按规范取 `NaN`（fail-closed）。
+
+### Changed
+
+- Date 之间 `===`/`!==` 编译期拒绝：JS 里 Date 是对象，`d1 === d2` 恒 false，
+  而数值建模会变成比时刻，属静默换语义；请改用 `.getTime()` 或 `>=`/`<`。
+  （`==` 在 JS 走 ToPrimitive，恰好等价于数值比较，不拦。）
+
 ## [0.1.4] - 2026-12-01
 
 ### Fixed（第九轮审计 · 语义差分 fuzz）

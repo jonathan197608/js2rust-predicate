@@ -7,7 +7,8 @@ use std::borrow::Cow;
 use std::marker::PhantomData;
 
 use crate::ast::Method;
-use crate::compile::{ConstVal, Node, PathBase, PathSeg, Program, RelOp, format_num};
+use crate::compile::{ArithOp, ConstVal, Node, PathBase, PathSeg, Program, RelOp, format_num};
+use crate::date;
 use crate::error::{Error, ErrorKind};
 use crate::semantics;
 use crate::set::Probe;
@@ -359,6 +360,68 @@ fn eval_node<'a, D: Data<'a>>(
             };
             Ok(Val::Bool(out))
         }
+        // `new Date()` 取真实时钟；参数按 JS 的 ToPrimitive 语义折算成时刻。
+        Node::DateNew(arg) => {
+            let ms = match arg {
+                None => date::now_ms(),
+                Some(a) => match norm(eval_node(a, cx, slots)?) {
+                    Val::Num(n) => date::clip(n),
+                    Val::Str(s) => date::parse(s),
+                    // `new Date(null)` 是 epoch 0，`new Date(true)` 是 1
+                    Val::Null => 0.0,
+                    Val::Bool(b) => {
+                        if b {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    // `new Date(undefined)` 是 Invalid Date
+                    Val::Undefined => f64::NAN,
+                    Val::Arr(_) | Val::Obj(_) | Val::EmptyObj => {
+                        return Err(Error::new(
+                            ErrorKind::Unsupported,
+                            "`new Date(...)` 的数组/对象参数需要 ToPrimitive，契约外".to_string(),
+                        ));
+                    }
+                    // 短路哨兵已在上面归一成 undefined
+                    Val::ShortCircuit => f64::NAN,
+                },
+            };
+            Ok(Val::Num(ms))
+        }
+        Node::DateNow => Ok(Val::Num(date::now_ms())),
+        Node::GetTime(inner) => {
+            let v = eval_node(inner, cx, slots)?;
+            match v {
+                // Date 表达式恒为数字；编译期已拒绝其它基座
+                Val::Num(n) => Ok(Val::Num(n)),
+                Val::ShortCircuit => Ok(Val::ShortCircuit),
+                other => Err(type_err(&format!(
+                    "`.getTime()` 的基座不是 Date（得到 {other:?}）"
+                ))),
+            }
+        }
+        Node::MathFloor(inner) => {
+            let v = norm(eval_node(inner, cx, slots)?);
+            let n = semantics::to_number(&v)
+                .ok_or_else(|| type_err("`Math.floor` 的参数需要 ToNumber（数组/对象契约外）"))?;
+            Ok(Val::Num(n.floor()))
+        }
+        Node::Arith { op, lhs, rhs } => {
+            let lv = norm(eval_node(lhs, cx, slots)?);
+            let rv = norm(eval_node(rhs, cx, slots)?);
+            let a = semantics::to_number(&lv)
+                .ok_or_else(|| type_err("算术左值需要 ToNumber（数组/对象契约外）"))?;
+            let b = semantics::to_number(&rv)
+                .ok_or_else(|| type_err("算术右值需要 ToNumber（数组/对象契约外）"))?;
+            // f64 的 `/` 与 JS 一致：`x/0` → ±Infinity，`0/0` → NaN
+            Ok(Val::Num(match op {
+                ArithOp::Sub => a - b,
+                ArithOp::Mul => a * b,
+                ArithOp::Div => a / b,
+            }))
+        }
         Node::Set { .. } => Err(runtime("绑定语句不能出现在表达式位置")),
     }
 }
@@ -566,6 +629,7 @@ fn call_method<'a, D: Data<'a>>(
                 Method::StartsWith => Ok(Val::Bool(s.starts_with(needle.as_ref()))),
                 Method::EndsWith => Ok(Val::Bool(s.ends_with(needle.as_ref()))),
                 Method::Some => Err(type_err("`.some` 只能用于数组")),
+                Method::GetTime => Err(runtime("`.getTime()` 走独立节点")),
             }
         }
         Val::Arr(d) => match method {
@@ -594,6 +658,7 @@ fn call_method<'a, D: Data<'a>>(
             Method::StartsWith => Err(type_err("`.startsWith` 只能用于字符串")),
             Method::EndsWith => Err(type_err("`.endsWith` 只能用于字符串")),
             Method::Some => Err(type_err("`.some` 走独立节点")),
+            Method::GetTime => Err(runtime("`.getTime()` 走独立节点")),
         },
         Val::Undefined | Val::Null => Err(runtime("对 null/undefined 调用方法")),
         _ => Err(type_err("基座不是数组或字符串")),

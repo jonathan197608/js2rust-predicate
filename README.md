@@ -10,8 +10,7 @@ zero dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 ·
 启动期把 JS 表达式编译成内部节点树，之后每行只做指针遍历和比较——不解析、不做 JSON
 序列化、不分配内存。它只回答一个问题：`item` 和 `params` 满足条件吗？
 
-不做：JS 引擎、函数/循环/正则、`Date`/`Math`、赋值、缓存、JSON 解析、async-graphql
-适配。本 crate **不依赖** `js2rust`——后者是构建期 codegen 工具（产出 `.rs` 源码），
+不做：JS 引擎、函数/循环/正则、赋值、缓存、JSON 解析、async-graphql 适配。本 crate **不依赖** `js2rust`——后者是构建期 codegen 工具（产出 `.rs` 源码），
 本 crate 产出内存中的 `Program`。
 
 ## 用法
@@ -38,14 +37,28 @@ let hit: bool = program.eval(row, Some(params))?;                               
 `.some(c => expr)`、`.indexOf`、`.startsWith`、`.endsWith`（后两者只收一个参数）、`Array.isArray`、`parseInt`；`.length`；仅常量片段的
 模板字面量。
 
-**不支持**（编译期 `Unsupported` + `offset`）：正则、循环、函数声明、赋值、`new`、
-`Date`/`Math`、`typeof`、`f?.()`、`map`/`filter`/`reduce`、白名单外方法、对象字面量、
-`instanceof`、`in`、前导零八进制（含 `01.5`）、孤立代理 `\uXXXX`、除法 `/`、
-字符串内字面换行、缺分号的多条声明。JS 合法但契约外的写法也会明确报错：
+**不支持**（编译期 `Unsupported` + `offset`）：正则、循环、函数声明、赋值、`typeof`、
+`f?.()`、`map`/`filter`/`reduce`、白名单外方法、对象字面量、`instanceof`、`in`、
+前导零八进制（含 `01.5`）、孤立代理 `\uXXXX`、除法以外的算术（`+`、`%`）、
+`Date` 的年月日构造与 `Date.parse`、`Math` 除 `floor` 以外的方法、字符串内字面换行、
+缺分号的多条声明。JS 合法但契约外的写法也会明确报错：
 `0b`/`0o` 前缀、数字分隔符 `_`、嵌套模板字面量、行尾反斜杠续接。
 
 数字支持 `.5`/`0.`/十进制/指数；字符串转义支持 `\n \r \t \b \f \0 \\ \' \" \/ \$`、
 `\xHH`、`\uXXXX`、`\u{...}` 与代理对（如 `\uD83D\uDE00`）。
+
+日期与算术（0.1.5 起）：
+
+**支持**：`new Date()`、`new Date(str|num|null|bool)`、`Date.now()`、`.getTime()`、
+`Math.floor(x)`、加减乘除 `- * /`。**不支持**：`new Date(y,m,d)` 等多参形态、
+`Date.parse`/`Date.UTC`/`Date.prototype`、`.getTime()` 之外的 Date 方法（`getFullYear` 等）、
+`Math` 除 `floor` 之外的方法、`+`/`%`（时间窗口改用 `- * /` 表达）。
+
+`new Date(str)` 只认 ISO 形态 `YYYY-MM-DD[ T]HH:MM[:SS[.mmm]][Z|±HH:MM]`：
+纯日期按 **UTC** 零点，带时间且无时区后缀按 **`+08:00`**，`Z`/`±HH:MM` 生效，
+秒以下截断到毫秒；空串、非 ISO、非法日历日（如 `2024-02-30`）→ `NaN`，
+此后比较恒 `false`（fail-closed）。`Date` 是对象，故 `d1 === d2` 在 JS 恒 false，
+本 crate 直接编译期拒绝，需改用 `.getTime()` 或关系比较。
 
 ## 关键语义
 
@@ -58,6 +71,8 @@ let hit: bool = program.eval(row, Some(params))?;                               
 | `.includes` / `.indexOf` | 字符串子串 / 数组 `SameValueZero`（`NaN` 命中自身、`±0` 互通）；`.indexOf` 未找到 `-1` |
 | `.startsWith` / `.endsWith` | 只对字符串基座成立；参数按 ToString 收（`2026` → `"2026"`），空串恒真；`.startsWith(x, 2)` 这类第二参数在编译期报 `Unsupported` |
 | `.some` | 回调参数遮蔽外层同名绑定；`null`/`undefined`/保留字不能作形参 |
+| Date | 内部按毫秒数数值建模；`NaN` 参与任何比较均 false；`.getTime()` 只允许作用于 `new Date(...)`/`Date.now()`，对其它基座编译期报 `Unsupported`；Date 之间 `===`/`!==` 报 `Unsupported`（JS 为引用比较） |
+| 算术 | `- * /` 双侧 `ToNumber` 后按 f64 算，`x/0` → `±Inf`、`0/0` → `NaN`；`+` 与 `%` 仍契约外 |
 | `?.` | 某段基座为空 → 整链后续访问全短路成 `undefined`；键缺失只产生 `undefined`，后续段按 JS 抛错；括号 `(item?.a).length` 会打断短路 |
 | 下标 / length | 数字下标按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；对象自有 `length` 优先；`.length` 按 UTF-16 码元（emoji 计 2） |
 | 边界 | 非 BMP 码元下标（`"😀"[0]`、`"a😀b"[1]` 这类孤立代理）→ `Unsupported`；空基座解引用 → `Runtime`（复刻 TypeError）；极窄数字 tie（`771558860699787.3` → `.3`，Node 为 `.2`）见 CHANGELOG |

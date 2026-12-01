@@ -19,6 +19,19 @@ pub enum Outcome {
 }
 
 impl Legacy {
+    /// 探针：直接取一段表达式的数值结果（审计用，生产的 `eval::<bool>` 不受影响）。
+    pub fn probe_num(&self, code: &str) -> Result<f64, String> {
+        let Ok(ctx) = rquickjs::Context::full(&self.rt) else {
+            return Err("context".into());
+        };
+        let mut out = Err("empty".to_string());
+        ctx.with(|ctx| match ctx.eval::<f64, _>(code.as_bytes()) {
+            Ok(n) => out = Ok(n),
+            Err(e) => out = Err(format!("{e}")),
+        });
+        out
+    }
+
     pub fn new() -> Self {
         let rt = rquickjs::Runtime::new().expect("runtime");
         Self { rt }

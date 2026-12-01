@@ -1,35 +1,75 @@
-//! Date 内建契约：crate 不实现 Date，所有形态必须在**编译期**显式拒绝，
-//! 不能因短路、子表达式或成员访问降级成静默错判。
-//! 局部同名遮蔽（`const Date = ...` / `.some(Date => ...)`）是合法 JS，
-//! 此时按局部变量处理，不是内建 Date。
+//! Date 内建契约：`Date` 只保留「时刻」语义（epoch 毫秒），不做对象、不做日历字段。
+//!
+//! 锁住四件事：
+//!
+//! 1. 解析：`YYYY-MM-DD[ T]HH:MM[:SS[.mmm]][Z|±HH:MM]`，无后缀按 `+08:00`；
+//! 2. 不可解析（空串、非法日历日）→ `NaN`，所有比较恒 `false`；
+//! 3. `.getTime()` 只允许作用于 Date 表达式，`item.a.getTime()` 编译期就拒绝；
+//! 4. 契约外形态（`Date.parse`、`new Date(y,m,d)`、`Date['now']`）显式 `Unsupported`。
+//!
+//! 负号偏移与 13 小时差那类边界在 `src/date.rs` 的单测里覆盖。
 
 use js2rust_predicate::{Data, ErrorKind, Kind, compile};
 
+/// 最小 `serde_json` 适配器（测试专用，与 `examples/serde_json_adapter.rs` 同构）。
 #[derive(Clone, Copy)]
-struct Num(f64);
+struct Js<'a>(&'a serde_json::Value);
 
-impl<'a> Data<'a> for Num {
+impl<'a, 'x: 'a> Data<'a> for Js<'x> {
     fn kind(&self) -> Kind {
-        Kind::Number
+        match self.0 {
+            serde_json::Value::Null => Kind::Null,
+            serde_json::Value::Bool(_) => Kind::Bool,
+            serde_json::Value::Number(_) => Kind::Number,
+            serde_json::Value::String(_) => Kind::String,
+            serde_json::Value::Array(_) => Kind::Array,
+            serde_json::Value::Object(_) => Kind::Object,
+        }
     }
-    fn get(&self, _: &str) -> Option<Self> {
-        None
+
+    fn get(&self, key: &str) -> Option<Self> {
+        match self.0 {
+            serde_json::Value::Object(m) => m.get(key).map(Js),
+            _ => None,
+        }
     }
-    fn at(&self, _: usize) -> Option<Self> {
-        None
+
+    fn at(&self, index: usize) -> Option<Self> {
+        match self.0 {
+            serde_json::Value::Array(items) => items.get(index).map(Js),
+            _ => None,
+        }
     }
+
     fn len(&self) -> usize {
-        0
+        match self.0 {
+            serde_json::Value::Array(items) => items.len(),
+            serde_json::Value::String(s) => s.chars().map(char::len_utf16).sum(),
+            _ => 0,
+        }
     }
+
     fn as_str(&self) -> Option<&'a str> {
-        None
+        self.0.as_str()
     }
+
     fn as_f64(&self) -> Option<f64> {
-        Some(self.0)
+        self.0.as_f64()
     }
+
     fn as_bool(&self) -> Option<bool> {
-        None
+        self.0.as_bool()
     }
+}
+
+fn run(src: &str, row: &serde_json::Value) -> Result<bool, js2rust_predicate::Error> {
+    let p = compile(src).unwrap_or_else(|e| panic!("{src} 应可编译：{e}"));
+    p.eval(Js(row), None)
+}
+
+fn truth(src: &str) -> bool {
+    let row = serde_json::Value::Null;
+    run(src, &row).unwrap_or_else(|e| panic!("{src} 应求值成功：{e}"))
 }
 
 fn unsupported(src: &str) {
@@ -40,44 +80,128 @@ fn unsupported(src: &str) {
 }
 
 #[test]
-fn every_date_form_is_rejected() {
+fn parses_iso_and_applies_default_offset() {
+    // 2024-01-01T00:00:00Z = 1704067200000
+    assert!(truth(
+        "new Date('2024-01-01T00:00:00Z').getTime() === 1704067200000"
+    ));
+    // 纯日期按 UTC（ECMAScript Date-only）；带时间且无后缀才按 +08:00
+    assert!(truth("new Date('2024-01-01').getTime() === 1704067200000"));
+    assert!(truth(
+        "new Date('2024-01-01T00:00:00').getTime() === 1704038400000"
+    ));
+    assert!(truth(
+        "new Date('2024-01-01T08:00:00+08:00').getTime() === 1704067200000"
+    ));
+    assert!(truth(
+        "new Date('2024-01-01T08:00:00.500+08:00').getTime() - new Date('2024-01-01T08:00:00+08:00').getTime() === 500"
+    ));
+}
+
+#[test]
+fn invalid_date_never_matches() {
     for src in [
-        "Date",
-        "Date()",
-        "Date.now()",
-        "Date.parse('x')",
-        "Date.UTC(2020)",
+        "new Date('') > 0",
+        "new Date('') >= 0",
+        "new Date('') < 0",
+        "new Date('2024-02-30') > 0",
+        "new Date('abc') <= 0",
+        "new Date('bad').getTime() > 0",
+        "new Date('2024-02-30') - new Date('2024-02-29') > 0",
+    ] {
+        assert!(!truth(src), "{src} 应为 false");
+    }
+    // NaN 也不小于 NaN
+    assert!(!truth("new Date('bad') < new Date('bad')"));
+}
+
+#[test]
+fn now_and_arithmetic() {
+    assert!(truth("Date.now() > 1700000000000"));
+    assert!(truth("Date.now() > new Date('2024-01-01').getTime()"));
+    // 一天 = 86400000 ms
+    assert!(truth(
+        "Math.floor((new Date('2024-01-02') - new Date('2024-01-01')) / 86400000) === 1"
+    ));
+    assert!(truth(
+        "(new Date('2024-01-02') - new Date('2024-01-01')) / 1000 === 86400"
+    ));
+    assert!(truth("Math.floor(2.5) === 2 && Math.floor(-2.5) === -3"));
+}
+
+#[test]
+fn row_and_params_are_parsed_individually() {
+    let rows = serde_json::json!({ "t": "2024-01-01T08:00:00+08:00" });
+    assert!(run("new Date(item.t) >= new Date('2024-01-01')", &rows).unwrap());
+    let bad = serde_json::json!({ "t": "" });
+    assert!(!run("new Date(item.t) >= new Date('2024-01-01')", &bad).unwrap());
+    let missing = serde_json::json!({});
+    assert!(!run("new Date(item.t) >= new Date('2024-01-01')", &missing).unwrap());
+    // `new Date(0)` 是 epoch，比 2024 小
+    let numeric = serde_json::json!({ "t": 0 });
+    assert!(!run("new Date(item.t) >= new Date('2024-01-01')", &numeric).unwrap());
+}
+
+#[test]
+fn get_time_only_on_date_expressions() {
+    unsupported("item.a.getTime() > 0");
+    unsupported("params.t.getTime() > 0");
+    unsupported("new Date().getTime(1) > 0");
+    // 数字不是 Date：JS 会抛 TypeError，这里编译期就拒绝，避免静默恒等
+    unsupported("(1).getTime() > 0");
+}
+
+#[test]
+fn out_of_contract_forms_are_rejected() {
+    for src in [
+        "Date.parse('2024-01-01') > 0",
+        "Date.UTC(2024, 0, 1) > 0",
         "Date.prototype",
-        "Date['now']()",
-        "new Date()",
-        "new Date().getTime() > 0",
-        "new Date(item.a) > 0",
+        "Date['now']() > 0",
+        "new Date(2024, 0, 1) > 0",
+        "new date() > 0",
         "typeof Date === 'undefined'",
-        "Date === null",
+        "Math.max(item.a, 2) > 0",
+        "Math.round(item.a) > 0",
+        "item.a % 2 === 0",
+        "item.a + 1 > 2",
+        // Date 是对象，`===` 在 JS 里比引用（恒 false）；降成数字会静默换语义
+        "new Date(item.t) === new Date(item.t)",
+        "new Date() !== new Date()",
+        "(new Date('2024-01-01')) === (new Date('2024-01-01'))",
+        "new Date() === null",
     ] {
         unsupported(src);
     }
 }
 
 #[test]
-fn short_circuit_does_not_hide_date() {
-    // 即使右支永不被求值，Date 仍在编译期被扫到并拒绝。
+fn date_value_equality_goes_through_get_time() {
+    // 想看时刻相等必须显式取毫秒数：JS 里这对写法本来就等价于数值比较
+    let row = serde_json::json!({"t":"2024-01-01"});
     for src in [
-        "false && new Date() > 0",
-        "true || new Date() > 0",
-        "null ?? new Date() > 0",
-        "item.a === null && new Date(item.a) > 0",
-        "false ? new Date() > 0 : true",
+        "new Date(item.t).getTime() === 1704067200000",
+        "new Date(item.t).getTime() == 1704067200000",
+        "new Date(item.t).getTime() !== 1704067200001",
     ] {
-        unsupported(src);
+        assert!(run(src, &row).unwrap_or_else(|e| panic!("{src} 应求值成功：{e}")));
     }
 }
 
 #[test]
-fn date_as_local_name_is_not_treated_as_builtin() {
-    // JS 允许用 Date 作局部变量名遮蔽全局，语义按局部变量走。
-    let p = compile("const Date = 1; Date === 1").unwrap();
-    assert!(p.eval(Num(0.0), None).unwrap());
-    // 局部名只有原始值语义，`.now()` 仍不在白名单方法里。
+fn local_shadow_of_date_is_not_builtin() {
+    // `const Date = 1; Date === 1` 是合法 JS：标识符查找先看局部
+    assert!(truth("const Date = 1; Date === 1"));
+    // 但 `new Date()` 与 `Date.now()` 只认内建，局部遮蔽后语义不可静态确定
+    unsupported("const Date = 1; new Date() > 0");
     unsupported("const Date = 1; Date.now() > 0");
+}
+
+#[test]
+fn non_boolean_result_is_runtime_error() {
+    let err = compile("new Date().getTime()")
+        .unwrap()
+        .eval(Js(&serde_json::Value::Null), None)
+        .expect_err("数字结果应报错");
+    assert_eq!(err.kind(), ErrorKind::Runtime);
 }

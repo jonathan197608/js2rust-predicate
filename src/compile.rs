@@ -49,6 +49,17 @@ pub(crate) struct PathSeg {
     pub optional: bool,
 }
 
+/// 算术运算符。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ArithOp {
+    /// `-`
+    Sub,
+    /// `*`
+    Mul,
+    /// `/`
+    Div,
+}
+
 /// 关系运算符。
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RelOp {
@@ -126,6 +137,20 @@ pub(crate) enum Node {
     StrictEq(Box<Node>, Box<Node>),
     /// `==`
     LooseEq(Box<Node>, Box<Node>),
+    /// `new Date()` / `new Date(x)`
+    DateNew(Option<Box<Node>>),
+    /// `Date.now()`
+    DateNow,
+    /// `.getTime()`（编译期已校验基座是 Date 表达式，求值期恒等）
+    GetTime(Box<Node>),
+    /// `Math.floor(x)`
+    MathFloor(Box<Node>),
+    /// 算术：`-` `*` `/`（数值域）
+    Arith {
+        op: ArithOp,
+        lhs: Box<Node>,
+        rhs: Box<Node>,
+    },
     /// 关系比较
     Rel {
         op: RelOp,
@@ -223,6 +248,19 @@ fn build(e: &Expr) -> Result<Node, Error> {
             optional,
             args,
         } => {
+            // `.getTime()` 只允许直接作用于 Date 表达式：数值游标没有对象身份，
+            // 若放过 `item.a.getTime()`，JS 会抛 TypeError 而这里会返回原数字（fail-open）。
+            if matches!(method, Method::GetTime) {
+                if !args.is_empty() {
+                    return Err(unsupported("`.getTime()` 不接受参数"));
+                }
+                if !matches!(&**base, Expr::DateNew(_) | Expr::DateNow) {
+                    return Err(unsupported(
+                        "`.getTime()` 只允许作用于 `new Date(...)` / `Date.now()`",
+                    ));
+                }
+                return Ok(Node::GetTime(Box::new(build(base)?)));
+            }
             let arg = args.first().ok_or_else(|| unsupported("方法缺少参数"))?;
             // 字面量数组特化：`["a","b"].includes(x)`
             if matches!(method, Method::Includes) {
@@ -245,6 +283,8 @@ fn build(e: &Expr) -> Result<Node, Error> {
                         optional: *optional,
                     }
                 }
+                // `.getTime()` 已在上面的前置分支返回，这里只为穷尽性
+                Method::GetTime => return Err(unsupported("`.getTime()` 不接受参数")),
                 Method::Includes | Method::IndexOf | Method::StartsWith | Method::EndsWith => {
                     Node::Call {
                         base: Box::new(build(base)?),
@@ -272,6 +312,14 @@ fn build(e: &Expr) -> Result<Node, Error> {
             }
         }
         Expr::Binary { op, lhs, rhs } => {
+            // JS 的 Date 是对象：`d1 === d2` 比的是引用（恒 false），而本 crate 把
+            // 日期降成数字，`===` 会变成比时刻——静默差一整个语义。要求改 `.getTime()`
+            // 或关系比较，别让 `===` 悄悄换掉含义。`==` 在 JS 走 ToPrimitive，恰好等价。
+            if matches!(op, BinOp::Eq3 | BinOp::Ne3) && (is_date_expr(lhs) || is_date_expr(rhs)) {
+                return Err(unsupported(
+                    "Date 之间的 `===`/`!==` 在 JS 里是引用比较（恒 false），请改用 `>=`/`<` 或 `.getTime()`",
+                ));
+            }
             let l = build(lhs)?;
             // JS 的 `&&` / `||` 会短路：左值已能定结果时右值根本不求值。
             // 编译期也不能因为右值含契约外语法而拒绝整条表达式。
@@ -290,6 +338,15 @@ fn build(e: &Expr) -> Result<Node, Error> {
             }
             let r = build(rhs)?;
             match op {
+                BinOp::Sub | BinOp::Mul | BinOp::Div => Node::Arith {
+                    op: match op {
+                        BinOp::Sub => ArithOp::Sub,
+                        BinOp::Mul => ArithOp::Mul,
+                        _ => ArithOp::Div,
+                    },
+                    lhs: Box::new(l),
+                    rhs: Box::new(r),
+                },
                 BinOp::And => match (&l, &r) {
                     (Node::Const(c), _) if !const_truthy(c) => Node::Const(c.clone()),
                     (Node::Const(_), _) => r,
@@ -369,6 +426,12 @@ fn build(e: &Expr) -> Result<Node, Error> {
             }
             Node::Const(ConstVal::Str(out.into()))
         }
+        Expr::DateNew(arg) => Node::DateNew(match arg {
+            Some(a) => Some(Box::new(build(a)?)),
+            None => None,
+        }),
+        Expr::DateNow => Node::DateNow,
+        Expr::MathFloor(inner) => Node::MathFloor(Box::new(build(inner)?)),
         Expr::Arrow { .. } => return Err(unsupported("回调只能出现在 `.some` 里")),
     })
 }
@@ -404,6 +467,15 @@ fn path_of(e: &Expr) -> Option<(PathBase, Vec<PathSeg>)> {
         return None;
     }
     Some((root, segs))
+}
+
+/// AST 上是否为 Date 表达式（括号不算语义边界）。
+fn is_date_expr(e: &Expr) -> bool {
+    match e {
+        Expr::DateNew(_) | Expr::DateNow => true,
+        Expr::Group(inner) => is_date_expr(inner),
+        _ => false,
+    }
 }
 
 fn unsupported(msg: &str) -> Error {

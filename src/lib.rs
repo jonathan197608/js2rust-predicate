@@ -8,7 +8,8 @@
 //! - **运行时零依赖**：不引入 JS 引擎、不引入 serde、不引入 async-graphql；
 //! - **无 feature**：只有一种编译形态；
 //! - **无 `unsafe`**：`#![forbid(unsafe_code)]`；
-//! - **不做副作用**：函数声明、循环、正则、`Date`、`Math`、赋值一律编译期拒绝。
+//! - **不做副作用**：函数声明、循环、正则、赋值、`Date` 之外的其它内置对象一律编译期拒绝。
+//!   `Date` 只保留时刻语义（epoch 毫秒，见 README「日期与算术」），`Math` 只开放 `floor`。
 //!
 //! 支持与不支持的语法清单、以及逐条语义，见仓库 README。
 //!
@@ -22,6 +23,7 @@
 mod ast;
 pub mod chain;
 mod compile;
+mod date;
 mod error;
 mod eval;
 mod lexer;

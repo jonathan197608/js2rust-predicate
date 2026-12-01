@@ -256,6 +256,9 @@ impl<'a> Parser<'a> {
             Tok::Op(Op::Ne3) => (BinOp::Ne3, 3),
             Tok::Op(Op::Eq2) => (BinOp::Eq2, 3),
             Tok::Op(Op::Ne2) => (BinOp::Ne2, 3),
+            Tok::Op(Op::Minus) => (BinOp::Sub, 5),
+            Tok::Op(Op::Star) => (BinOp::Mul, 6),
+            Tok::Op(Op::Slash) => (BinOp::Div, 6),
             Tok::Op(Op::Lt) => (BinOp::Lt, 4),
             Tok::Op(Op::Le) => (BinOp::Le, 4),
             Tok::Op(Op::Gt) => (BinOp::Gt, 4),
@@ -264,8 +267,10 @@ impl<'a> Parser<'a> {
                 return Err(self.unsupported("不支持 `instanceof` / `in`"));
             }
             Tok::Op(Op::Assign) => return Err(self.unsupported("赋值语句")),
-            Tok::Op(Op::Plus | Op::Minus | Op::Star | Op::Slash | Op::Percent) => {
-                return Err(self.unsupported("算术运算"));
+            // `+` 在 JS 里是数值加法还是字符串拼接取决于运行期类型，契约外；
+            // `%` 与 `+=` 同理，不在谓词语料的用法里。
+            Tok::Op(Op::Plus | Op::Percent) => {
+                return Err(self.unsupported("只支持 `-` `*` `/` 三种算术运算"));
             }
             _ => return Ok(None),
         }))
@@ -376,10 +381,20 @@ impl<'a> Parser<'a> {
                 "some" => Method::Some,
                 "startsWith" => Method::StartsWith,
                 "endsWith" => Method::EndsWith,
+                "getTime" => Method::GetTime,
                 other => return Err(self.unsupported(&format!("方法 `.{other}` 不在白名单"))),
             };
             self.bump();
-            let args = self.call_args(method)?;
+            // `.getTime()` 不收参数：直接吃掉 `)`，编译期再校验基座是 Date 表达式
+            let args = if method == Method::GetTime {
+                if !matches!(self.peek(), Tok::RParen) {
+                    return Err(self.unsupported("`.getTime()` 不接受参数"));
+                }
+                self.bump();
+                Vec::new()
+            } else {
+                self.call_args(method)?
+            };
             self.node()?;
             return Ok(Expr::Call {
                 base: Box::new(base),
@@ -537,11 +552,14 @@ impl<'a> Parser<'a> {
                     args,
                 })
             }
-            "typeof" | "new" | "function" | "this" | "delete" | "void" | "await" | "yield"
-            | "class" | "while" | "for" | "if" | "return" | "instanceof" | "in" => {
+            "typeof" | "function" | "this" | "delete" | "void" | "await" | "yield" | "class"
+            | "while" | "for" | "if" | "return" | "instanceof" | "in" => {
                 Err(self.unsupported(&format!("不支持关键字 `{name}`")))
             }
-            "Math" | "Date" | "JSON" | "String" | "Number" | "Boolean" | "Object" | "RegExp" => {
+            "Date" => self.date_builtin(),
+            "Math" => self.math_builtin(),
+            "new" => self.new_expr(),
+            "JSON" | "String" | "Number" | "Boolean" | "Object" | "RegExp" => {
                 Err(self.unsupported(&format!("不支持内置对象 `{name}`")))
             }
             _ => match self.lookup(name) {
@@ -552,6 +570,85 @@ impl<'a> Parser<'a> {
                 None => Err(self.unsupported(&format!("未声明的标识符 `{name}`"))),
             },
         }
+    }
+
+    /// `Date.now()`。其它 `Date.*` 与 `Date['now']` 都是契约外。
+    fn date_builtin(&mut self) -> Result<Expr, Error> {
+        self.bump();
+        if !matches!(self.peek(), Tok::Dot) {
+            return Err(self.unsupported("只支持 `Date.now()`"));
+        }
+        self.bump();
+        match self.peek() {
+            Tok::Ident("now") => {
+                self.bump();
+                if !matches!(self.peek(), Tok::LParen) {
+                    return Err(self.syntax("调用缺少 `(`"));
+                }
+                self.bump();
+                if !matches!(self.peek(), Tok::RParen) {
+                    return Err(self.unsupported("`Date.now()` 不接受参数"));
+                }
+                self.bump();
+                self.node()?;
+                Ok(Expr::DateNow)
+            }
+            _ => Err(self.unsupported("只支持 `Date.now()`")),
+        }
+    }
+
+    /// `Math.floor(x)`。其它 `Math.*` 不在契约内（`ceil`/`round` 由调用方预算成参数）。
+    fn math_builtin(&mut self) -> Result<Expr, Error> {
+        self.bump();
+        if !matches!(self.peek(), Tok::Dot) {
+            return Err(self.unsupported("只支持 `Math.floor(x)`"));
+        }
+        self.bump();
+        match self.peek() {
+            Tok::Ident("floor") => {
+                self.bump();
+            }
+            _ => return Err(self.unsupported("只支持 `Math.floor(x)`")),
+        }
+        let args = self.global_args()?;
+        if args.len() != 1 {
+            return Err(self.unsupported("`Math.floor` 只收一个参数"));
+        }
+        self.node()?;
+        Ok(Expr::MathFloor(Box::new(
+            args.into_iter().next().unwrap_or(Expr::Undefined),
+        )))
+    }
+
+    /// `new Date(...)`：0 参取当前时刻、1 参按契约解析，其余形态契约外。
+    fn new_expr(&mut self) -> Result<Expr, Error> {
+        self.bump();
+        match self.peek() {
+            Tok::Ident("Date") => {
+                self.bump();
+            }
+            _ => return Err(self.unsupported("只支持 `new Date(...)`")),
+        }
+        // 局部 `Date` 会遮蔽内建，`new Date()` 的语义就无法静态确定
+        if self.lookup("Date").is_some() {
+            return Err(self.unsupported("`Date` 被局部变量遮蔽"));
+        }
+        if !matches!(self.peek(), Tok::LParen) {
+            return Err(self.syntax("调用缺少 `(`"));
+        }
+        self.bump();
+        if matches!(self.peek(), Tok::RParen) {
+            self.bump();
+            self.node()?;
+            return Ok(Expr::DateNew(None));
+        }
+        let arg = self.expr()?;
+        if !matches!(self.peek(), Tok::RParen) {
+            return Err(self.unsupported("`new Date` 只收一个字符串/数字参数（年月日形式契约外）"));
+        }
+        self.bump();
+        self.node()?;
+        Ok(Expr::DateNew(Some(Box::new(arg))))
     }
 
     fn global_args(&mut self) -> Result<Vec<Expr>, Error> {
@@ -732,6 +829,13 @@ mod tests {
         ok("item.a ?? (item.b && item.c)");
         ok("item?.a ?? item.b.c");
         ok("(item.a ?? '') !== ''");
+        // Date / 算术
+        ok("new Date(item.t) >= new Date(params.start)");
+        ok("Date.now() - new Date('2024-01-01') > 0");
+        ok("new Date('2024-01-01T08:00:00+08:00').getTime() > 0");
+        ok("Math.floor(item.n / 60) === 1");
+        ok("(new Date() - new Date(item.t)) / 1000 <= 30 * 24 * 60 * 60");
+        ok("new Date() <= new Date(item.t) && item.t !== ''");
     }
 
     #[test]
@@ -750,7 +854,12 @@ mod tests {
     #[test]
     fn rejects_out_of_contract() {
         assert_eq!(kind_of("/x/.test(item.code)"), ErrorKind::Unsupported);
-        assert_eq!(kind_of("new Date().getTime() > 0"), ErrorKind::Unsupported);
+        assert_eq!(kind_of("new Date(2024, 0, 1) > 0"), ErrorKind::Unsupported);
+        assert_eq!(
+            kind_of("Date.parse('2024-01-01') > 0"),
+            ErrorKind::Unsupported
+        );
+        assert_eq!(kind_of("new Date().getTime(1) > 0"), ErrorKind::Unsupported);
         assert_eq!(
             kind_of("typeof item.a === 'string'"),
             ErrorKind::Unsupported
