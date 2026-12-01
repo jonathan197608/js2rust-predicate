@@ -113,14 +113,23 @@ fn rows() -> Vec<serde_json::Value> {
 pub fn run() -> i32 {
     let rows = rows();
     let legacy = Legacy::new();
-    let mut rng = Rng(0x5eed_1234_5678_9abc);
+    // 默认种子/样本数保持可复现；审计时可用环境变量换种子扩大覆盖。
+    let seed = std::env::var("JP_FUZZ_SEED")
+        .ok()
+        .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+        .unwrap_or(0x5eed_1234_5678_9abc);
+    let count: usize = std::env::var("JP_FUZZ_COUNT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2000);
+    let mut rng = Rng(seed);
     let mut total = 0usize;
     let mut compiled = 0usize;
     let mut same = 0usize;
     let mut rejected = 0usize;
     let mut silent = 0usize;
 
-    for _ in 0..2000 {
+    for _ in 0..count {
         let js = make_expr(&mut rng, 3);
         let prog = match compile(&js) {
             Ok(p) => p,
@@ -173,7 +182,7 @@ pub fn run() -> i32 {
         }
     }
     println!(
-        "随机 fuzz：生成 2000 / 可编译 {compiled}，{total} 组：一致 {same}，契约外拒绝 {rejected}，静默差异 {silent}"
+        "随机 fuzz（seed={seed:#x}）：生成 {count} / 可编译 {compiled}，{total} 组：一致 {same}，契约外拒绝 {rejected}，静默差异 {silent}"
     );
     i32::from(silent > 0)
 }
