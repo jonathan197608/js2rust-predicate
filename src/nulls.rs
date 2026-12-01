@@ -224,7 +224,16 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                 // 括号深度区分「typeof 操作数内部的括号」与「包住整个 typeof 表达式的
                 // 括号」：`typeof (a) === ...` 与 `(typeof a) === ...` 都要认，但
                 // `typeof (a === 'undefined')` 里的 `===` 属于操作数内部，不能认。
+                // 起始深度要算上 typeof **之前**尚未闭合的左括号：`(typeof a ?? b)
+                // === 'undefined'` 里的 `??` 位于 depth=1，不能当成最外层边界。
                 let mut depth = 0i32;
+                for prev in &tokens[..i] {
+                    match prev.tok {
+                        Tok::LParen | Tok::LBracket => depth += 1,
+                        Tok::RParen | Tok::RBracket => depth = (depth - 1).max(0),
+                        _ => {}
+                    }
+                }
                 // 长度由词法器决定，不设固定窗口（长成员链不能漏判）。
                 for k in 1..tokens.len().saturating_sub(i) {
                     let t = &tokens[i + k];
@@ -239,7 +248,11 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                         }
                         // 边界只在最外层生效；`typeof (a && b) === ...` 里的 `&&`
                         // 位于 depth=1，不能当成表达式边界。
-                        Tok::Comma | Tok::Op(Op::AndAnd | Op::OrOr | Op::Assign) if depth == 0 => {
+                        // `??` 与 `&&`/`||` 同为逻辑边界：`typeof a ?? b === null`
+                        // 里的 `=== null` 作用于 `b`，不是 typeof 的结果。
+                        Tok::Comma | Tok::Op(Op::AndAnd | Op::OrOr | Op::Nullish | Op::Assign)
+                            if depth == 0 =>
+                        {
                             break;
                         }
                         Tok::Semi | Tok::LBrace | Tok::RBrace | Tok::Eof => break,
@@ -363,7 +376,9 @@ fn lhs_is_typeof(tokens: &[crate::lexer::Token<'_>], i: usize) -> bool {
                 }
                 depth -= 1;
             }
-            Tok::Comma | Tok::Semi | Tok::Op(Op::AndAnd | Op::OrOr | Op::Assign) if depth == 0 => {
+            Tok::Comma | Tok::Semi | Tok::Op(Op::AndAnd | Op::OrOr | Op::Nullish | Op::Assign)
+                if depth == 0 =>
+            {
                 break;
             }
             _ => {}
@@ -383,7 +398,14 @@ fn is_void_operand(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
                 | Tok::RParen
                 | Tok::RBracket
                 | Tok::Op(
-                    Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2 | Op::AndAnd | Op::OrOr | Op::Assign
+                    Op::Eq3
+                        | Op::Ne3
+                        | Op::Eq2
+                        | Op::Ne2
+                        | Op::AndAnd
+                        | Op::OrOr
+                        | Op::Nullish
+                        | Op::Assign
                 )
         )
     )
@@ -520,6 +542,37 @@ mod tests {
         let src = "typeof item.a || item.b !== null";
         assert_eq!(scan(src).unwrap().len(), 1); // 右值的 `!== null` 仍应识别
         assert_eq!(scan(src).unwrap()[0].form(), NullForm::StrictNull);
+    }
+
+    #[test]
+    fn nullish_is_a_logical_boundary_for_null_discrimination() {
+        // `??` 与 `&&`/`||` 同为逻辑边界。JS 里 `===` 优先级高于 `??`：
+        // `typeof a ?? b === null` 等价于 `typeof a ?? (b === null)`，
+        // 右侧是真实判别；若把 `??` 当普通记号，lhs_is_typeof 会一路回溯到
+        // typeof 而漏报（fail-open，合并模型下静默改写语义）。
+        let found = scan("typeof a ?? b === null").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].form(), NullForm::StrictNull);
+        assert_eq!(
+            check("typeof a ?? b === null", NullMode::Merge)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 反向：`typeof a ?? b === 'undefined'` 里的 `===` 作用于 `b`，
+        // 不是 typeof 结果，两侧都不能报 TypeofUndefined。
+        assert!(scan("typeof a ?? b === 'undefined'").unwrap().is_empty());
+
+        // 括号改变结合方式后，`===` 确实作用于 typeof 结果，必须报。
+        let found = scan("(typeof a ?? b) === 'undefined'").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].form(), NullForm::TypeofUndefined);
+
+        // void 侧同理：`void 0 ?? a === null` 的 `=== null` 作用于 `a`。
+        let found = scan("void 0 ?? a === null").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].form(), NullForm::StrictNull);
     }
 
     #[test]

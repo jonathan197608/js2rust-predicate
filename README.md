@@ -65,8 +65,9 @@ let hit: bool = program.eval(row, Some(params))?;                               
 
 ## 上限与错误
 
-节点 ≤1024、深度 ≤32、槽位 ≤16（含 `const` 与 `.some` 参数），超限 → `Limit`；
-模板插值共享同一预算。库内无 panic 路径。`Error` 分类：`Syntax`/`Unsupported`/`Type`/
+节点 ≤1024、深度 ≤32、槽位 ≤16（含 `const` 与 `.some` 参数），单条访问链 ≤64 段、
+同层运算符链 ≤64 段，超限 → `Limit`；模板插值共享同一预算。库内无 panic 路径
+（含工作线程的小栈场景：长链在解析期截断，不会让 `compile` 递归打穿栈）。`Error` 分类：`Syntax`/`Unsupported`/`Type`/
 `Runtime`/`Limit`。求值出错时是否 fail-closed 由调用方决定。
 
 ## 性能

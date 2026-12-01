@@ -12,6 +12,13 @@ const MAX_NODES: usize = 1024;
 const MAX_DEPTH: u32 = 32;
 /// 槽位上限（`const` 绑定 + `.some` 回调参数）。
 const MAX_SLOTS: u16 = 16;
+/// 单条访问链的段数上限。
+///
+/// `postfix()` 用循环解析 `.a` / `[i]` / `?.a` 链，因此 `MAX_DEPTH` 管不到它；
+/// 但 `compile::build` 对左倾的 `Member`/`Index` 树是递归的。不给链长设上限，
+/// 1000 段链会在 2 MiB 栈的工作线程上直接栈溢出（abort，无法被 `catch_unwind`
+/// 捕获）。业务语料的最长链远小于 64，超出即显式返回 `Limit`。
+const MAX_CHAIN_SEGS: usize = 64;
 
 /// 解析入口。
 pub(crate) fn parse(src: &str) -> Result<Program, Error> {
@@ -202,7 +209,14 @@ impl<'a> Parser<'a> {
 
     fn binary(&mut self, min_prec: u8) -> Result<Expr, Error> {
         let mut lhs = self.unary()?;
+        let mut ops = 0usize;
         while let Some((op, prec)) = self.peek_binop()? {
+            // 同层左结合运算符也会构造左倾树，`build()` 对它递归下降。
+            // 与 postfix 链同理，必须在解析期截断，否则长链让工作线程 abort。
+            ops += 1;
+            if ops > MAX_CHAIN_SEGS {
+                return Err(self.limit("同层运算符链超过 64 段"));
+            }
             if prec < min_prec {
                 break;
             }
@@ -290,7 +304,16 @@ impl<'a> Parser<'a> {
 
     fn postfix(&mut self) -> Result<Expr, Error> {
         let mut e = self.primary()?;
+        let mut segs = 0usize;
         loop {
+            // 链段在 `build()` 里是递归下降；必须在解析期截断，否则工作线程的
+            // 小栈上会 abort（而不是返回可捕获的 `Limit`）。
+            if matches!(self.peek(), Tok::Dot | Tok::OptDot | Tok::LBracket) {
+                segs += 1;
+                if segs > MAX_CHAIN_SEGS {
+                    return Err(self.limit("单条访问链超过 64 段"));
+                }
+            }
             match self.peek() {
                 Tok::Dot => {
                     self.bump();
@@ -806,6 +829,38 @@ mod tests {
         assert_eq!(kind_of(&src), ErrorKind::Limit);
         // 合法短链仍然可用
         ok("!!item.a");
+    }
+
+    #[test]
+    fn long_access_chain_hits_segment_limit_without_stack_overflow() {
+        // `postfix()` 是循环，不受 `MAX_DEPTH` 约束；而 `compile::build` 对
+        // 左倾的 Member/Index 树递归下降。200 段链曾让 2 MiB 栈的测试线程
+        // 直接 abort（SIGABRT，catch_unwind 抓不到）。
+        for tail in ["[0]", ".a", "?.a"] {
+            let src = format!("item{}", tail.repeat(200));
+            assert_eq!(kind_of(&src), ErrorKind::Limit, "tail={tail}");
+        }
+        // 64 段边界本身可用，65 段起拒绝
+        ok(&format!("item{}", "[0]".repeat(64)));
+        assert_eq!(
+            kind_of(&format!("item{}", "[0]".repeat(65))),
+            ErrorKind::Limit
+        );
+    }
+
+    #[test]
+    fn long_binary_chain_hits_operator_limit_without_stack_overflow() {
+        // `binary()` 的同层左结合循环同样构造左倾树；200 段 `??` 曾让 2 MiB
+        // 栈的测试线程 abort。
+        for tail in [" ?? null", " === null", " || item.b"] {
+            let src = format!("item.a{}", tail.repeat(200));
+            assert_eq!(kind_of(&src), ErrorKind::Limit, "tail={tail}");
+        }
+        ok(&format!("item.a{}", " ?? null".repeat(64)));
+        assert_eq!(
+            kind_of(&format!("item.a{}", " ?? null".repeat(65))),
+            ErrorKind::Limit
+        );
     }
 
     #[test]

@@ -414,7 +414,11 @@ fn index_into<'a, D: Data<'a>>(
     match (base, index) {
         (Val::ShortCircuit, _) => Ok(Val::ShortCircuit),
         (Val::Arr(d), Val::Num(n)) => {
-            if n < 0.0 || n.fract() != 0.0 {
+            // `n as usize` 在 n ≥ 2^64 时会饱和成 usize::MAX。把它交给外部
+            // `Data::at` 实现会在用 `vec[i]` 的适配器上直接 panic；即使契约
+            // 要求越界返回 None，也不该把明显越界的下标传出去。先按数组
+            // 长度裁剪，越界即 undefined（JS 语义本就如此）。
+            if !(0.0..(d.len() as f64)).contains(&n) || n.fract() != 0.0 {
                 return Ok(Val::Undefined);
             }
             Ok(d.at(n as usize).map_or(Val::Undefined, val_of))

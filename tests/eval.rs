@@ -861,3 +861,55 @@ fn nullish_coalesces_to_bool_result() {
     let f = [("flag", Json::Bool(false))];
     assert!(!p.eval(obj(&f), None).unwrap());
 }
+
+/// 故意在越界下标上 panic 的适配器：用来证明 crate 不会把饱和的
+/// `usize::MAX` 传给外部 `Data::at`（外部用 `vec[i]` 实现时会炸）。
+#[derive(Clone, Copy)]
+struct StrictIndex<'a> {
+    items: &'a [Json<'a>],
+}
+
+impl<'a> Data<'a> for StrictIndex<'a> {
+    fn kind(&self) -> Kind {
+        Kind::Array
+    }
+    fn get(&self, _: &str) -> Option<Self> {
+        None
+    }
+    fn at(&self, index: usize) -> Option<Self> {
+        assert!(index < self.items.len(), "越界下标 {index} 泄漏到适配器");
+        self.items.get(index).map(|_| *self)
+    }
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+    fn as_str(&self) -> Option<&'a str> {
+        None
+    }
+    fn as_f64(&self) -> Option<f64> {
+        self.items.first().and_then(Json::as_f64)
+    }
+    fn as_bool(&self) -> Option<bool> {
+        None
+    }
+}
+
+#[test]
+fn huge_array_index_never_reaches_adapter() {
+    let items = [Json::Num(1.0)];
+    let row = StrictIndex { items: &items };
+    // 1e300 as usize 饱和成 usize::MAX；裁剪后应直接得到 undefined。
+    for src in [
+        "item[1e300] === undefined",
+        "item[1e308] === undefined",
+        "item[-1e300] === undefined",
+        "item[9007199254740993] === undefined",
+        "item[1] === undefined",
+    ] {
+        let p = compile(src).unwrap();
+        assert!(p.eval(row, None).unwrap(), "{src}");
+    }
+    // 合法下标 0 仍要照常交给适配器，不能被裁剪误伤
+    let p = compile("item[0] !== undefined").unwrap();
+    assert!(p.eval(row, None).unwrap());
+}

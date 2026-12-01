@@ -2,6 +2,27 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.2] - 2026-12-01
+
+### Fixed（第七轮审计 · panic 与 fail-open）
+
+- **工作线程栈溢出（abort）**：`postfix()` 的 `.a` / `[i]` / `?.a` 链是循环，不受
+  `MAX_DEPTH` 约束，但 `compile::build` 对左倾的 `Member`/`Index` 树递归下降；
+  `binary()` 的同层左结合链同理。200 段链在 2 MiB 栈的工作线程上直接 SIGABRT
+  （`catch_unwind` 抓不到，Release 因优化侥幸不触发）。现在两条路径各自在解析期
+  截断到 64 段，超限返回 `ErrorKind::Limit`。新增 `tests/panic_regression.rs`
+  做 2 万条随机输入 + 结构化深嵌套压测（Debug 构建）。
+- **`??` 让空值判别漏报（fail-open）**：`nulls::scan` 的三处表达式边界表
+  （typeof 前向扫描、`lhs_is_typeof`、`is_void_operand`）漏了 `Op::Nullish`。
+  `typeof a ?? b === null` 中 `===` 作用于 `b`，但 `lhs_is_typeof` 一路回溯到
+  `typeof` 而跳过，`check(Merge)` 不报——合并模型下会静默改写语义。现在 `??`
+  与 `&&`/`||` 同为边界；同时修正 typeof 前向扫描未计入 typeof 之前未闭合
+  左括号的缺陷（`(typeof a ?? b) === 'undefined'` 必须仍报 `TypeofUndefined`）。
+- **越界下标流进外部适配器**：`item.arr[1e300]` 的 `n as usize` 饱和成
+  `usize::MAX`，再交给 `Data::at`；用 `vec[i]` 实现的适配器会直接 panic。
+  现在按 `d.len()` 裁剪，越界直接得 `undefined`（JS 本就如此），
+  合法下标仍照常传递。
+
 ## [Unreleased]
 
 ### Added
