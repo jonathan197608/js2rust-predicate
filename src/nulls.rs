@@ -56,7 +56,8 @@ impl NullForm {
             NullForm::LooseUndefined => "== undefined",
             NullForm::StrictNull => "=== null",
             NullForm::StrictUndefined => "=== undefined",
-            NullForm::TypeofUndefined => "typeof … === \"undefined\"",
+            // `==` 与 `===` 对 typeof 结果语义相同，文案不写死运算符
+            NullForm::TypeofUndefined => "typeof … 判 \"undefined\"",
             NullForm::VoidZero => "=== void 0",
         }
     }
@@ -141,10 +142,18 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                             NullForm::LooseUndefined
                         },
                     ),
-                    // `void <任意表达式>` 恒为 undefined，不限于 `void 0`
-                    Some(Tok::Ident("void")) if strict && is_void_operand(&tokens, r + 1) => {
-                        record(&mut out, t.offset, NullForm::VoidZero);
-                    }
+                    // `void <任意表达式>` 恒为 undefined，不限于 `void 0`。
+                    // 宽松的 `x == void 0` 等价于 `x == null`，按宽松 undefined 记，
+                    // 否则调用方在 distinct 模式下会漏掉这一处（无从得知它存在）。
+                    Some(Tok::Ident("void")) if is_void_operand(&tokens, r + 1) => record(
+                        &mut out,
+                        t.offset,
+                        if strict {
+                            NullForm::VoidZero
+                        } else {
+                            NullForm::LooseUndefined
+                        },
+                    ),
                     _ => {}
                 }
             }
@@ -201,12 +210,13 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                 while matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::RParen)) {
                     j += 1;
                 }
-                if matches!(
-                    tokens.get(j).map(|t| &t.tok),
-                    Some(Tok::Op(Op::Eq3 | Op::Ne3))
-                ) {
-                    record(&mut out, tokens[j].offset, NullForm::VoidZero);
-                }
+                let form = match tokens.get(j).map(|t| &t.tok) {
+                    Some(Tok::Op(Op::Eq3 | Op::Ne3)) => NullForm::VoidZero,
+                    // `void 0 == x` 是宽松比较，等价于 `x == null`
+                    Some(Tok::Op(Op::Eq2 | Op::Ne2)) => NullForm::LooseUndefined,
+                    _ => continue,
+                };
+                record(&mut out, tokens[j].offset, form);
             }
             // `typeof x === "undefined"`：往后找同层级的比较符。typeof 结果恒为字符串，
             // `==`/`!=` 与 `===`/`!==` 语义等价，一并识别。
@@ -447,6 +457,31 @@ mod tests {
         assert!(diags[0].offset().is_some());
 
         assert!(check(src, NullMode::Distinct).unwrap().is_empty());
+    }
+
+    #[test]
+    fn loose_void_compare_is_recorded_as_loose_undefined() {
+        // `x == void 0` 与 `x == null` 等价：merge 模式不该报，但扫描必须记下来，
+        // 否则 distinct 模式的调用方看不到这一处
+        for src in [
+            "x == void 0",
+            "void 0 == x",
+            "(void 0) != (x)",
+            "x == void (1 + 2)",
+        ] {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!(found[0].form(), NullForm::LooseUndefined, "{src}");
+            assert!(!found[0].form().is_strict(), "{src}");
+            assert!(check(src, NullMode::Merge).unwrap().is_empty(), "{src}");
+        }
+
+        // 严格形态仍然一律拦下
+        for src in ["x === void 0", "void 0 === x"] {
+            let found = scan(src).unwrap();
+            assert_eq!(found[0].form(), NullForm::VoidZero, "{src}");
+            assert_eq!(check(src, NullMode::Merge).unwrap().len(), 1, "{src}");
+        }
     }
 
     #[test]

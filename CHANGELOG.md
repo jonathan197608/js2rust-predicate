@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+### Fixed（第六轮复查 · 检查侧与 ASI）
+
+- **JSDoc 字典的 `|null` 联合**：`Object.<string, string>|null` 原先因 `strip_suffix('>')`
+  静默失败，把 `string>|null` 当成元素类型（可空性丢失、值类型变垃圾串）。现在先按
+  顶层 `|` 拆联合（剥 `{}`/`()` 包裹，只允许一个非空成员 + `null`/`undefined`/`void`），
+  再剥 `>`；`MapType` 增加 `is_nullable()` 与 `seg_type()`。
+- **可空字典缺模型**：新增 `SegType::OptMap`。`tags: Object.<string,T>|null` 之后的
+  非可选访问现在报 `E_NONOPT_ON_OPTIONAL`（旧模型只有 `Map`，这条 TypeError 被放过）；
+  常量下标、变量键、混合值类型检查与去重键同步覆盖。
+- **基座可空的双份事实**：删掉 `Chain::base_nullable`，可空性只由 `base_ty` 表达，
+  避免"空链 `returns_option`"与"首段容器可空"两处结论打架。
+- **常量下标命名**：只有真实数组下标（`0..2^32-1`）进函数名；`1e300 as u64` 会饱和成
+  `u64::MAX` 与 `[18446744073709551615]` 撞名，现在统一记 `i_invalid`。
+- **字典值类型的括号联合**：`Object.<string, (A|B)>` 原先被括号遮住，判成单一类型；
+  现在剥括号后再判 `E_MAP_VALUE_MIXED`。
+- **折叠掩盖 TypeError**：`item.detail[-1]`（detail 可空、没写 `?.`）原先把下标折成
+  `undefined` 并不报错，JS 实为 TypeError；可空性判定改为排在折叠之前。
+- **ASI**：第五轮"声明必须带 `;`"会拒掉换行结尾的合法声明（业务语料 14 条，107→93）。
+  词法器现在记录"记号前是否跨行"（含块注释内换行），声明以 `;` 或换行结束：同一行的
+  `const a = 1 a === 1` 仍报 `Syntax`，换行写法恢复可编译（107/124）。
+  行注释同时支持 CR-only 行尾。
+- **`nulls` 覆盖**：宽松 `x == void 0` / `void 0 == x` 原先完全不入账，现在记为宽松
+  undefined（distinct 模式的调用方看得到）；`typeof` 形态文案不再写死 `===`。
+
 ### Fixed（第五轮审计 · 随机对拍）
 
 - **浮点常量集合的 `±0`**：`total_cmp` 把 `-0` 排在 `+0` 前，原先只按探针符号查一次，

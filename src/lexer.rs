@@ -66,6 +66,12 @@ pub(crate) enum Tok<'a> {
 pub(crate) struct Token<'a> {
     pub tok: Tok<'a>,
     pub offset: usize,
+    /// 本记号之前是否跨过物理换行（含块注释内部的换行）。
+    ///
+    /// JS 的 ASI 只认换行，不认"语法上是否还能接下去"，所以声明结束的判定
+    /// 必须能拿到这个事实；否则只能二选一：放过 `const a = 1 a === 1`（错），
+    /// 或拒绝换行结尾的合法声明（语料里 14 条就是这么写的）。
+    pub newline_before: bool,
 }
 
 pub(crate) struct Lexer<'a> {
@@ -86,23 +92,32 @@ impl<'a> Lexer<'a> {
     pub(crate) fn tokenize(mut self) -> Result<Vec<Token<'a>>, Error> {
         let mut out = Vec::new();
         loop {
-            self.skip_trivia()?;
+            let newline_before = self.skip_trivia()?;
             let offset = self.pos;
             if self.pos >= self.bytes.len() {
                 out.push(Token {
                     tok: Tok::Eof,
                     offset,
+                    newline_before,
                 });
                 return Ok(out);
             }
             // `.5` 是合法数字字面量，必须先于 `.` 属性记号判断
             if self.peek_byte() == Some(b'.') && matches!(self.peek_at(1), Some(b'0'..=b'9')) {
                 let tok = self.number()?;
-                out.push(Token { tok, offset });
+                out.push(Token {
+                    tok,
+                    offset,
+                    newline_before,
+                });
                 continue;
             }
             let tok = self.next_tok()?;
-            out.push(Token { tok, offset });
+            out.push(Token {
+                tok,
+                offset,
+                newline_before,
+            });
         }
     }
 
@@ -110,15 +125,22 @@ impl<'a> Lexer<'a> {
         Error::new(kind, msg.to_string()).with_offset(offset)
     }
 
-    /// 跳过空白与注释。
-    fn skip_trivia(&mut self) -> Result<(), Error> {
+    /// 跳过空白与注释，返回是否跨过物理换行（注释内的换行同样算）。
+    fn skip_trivia(&mut self) -> Result<bool, Error> {
+        let mut newline = false;
         loop {
             match self.peek_byte() {
+                Some(b'\n') | Some(b'\r') => {
+                    newline = true;
+                    self.pos += 1;
+                }
                 Some(b) if b.is_ascii_whitespace() => self.pos += 1,
                 Some(b'/') if self.peek_at(1) == Some(b'/') => {
+                    // CR-only 行尾（老 Mac 文本）同样要结束注释，否则会把下一行吃进来
                     while let Some(b) = self.peek_byte() {
                         self.pos += 1;
-                        if b == b'\n' {
+                        if b == b'\n' || b == b'\r' {
+                            newline = true;
                             break;
                         }
                     }
@@ -133,13 +155,17 @@ impl<'a> Lexer<'a> {
                             closed = true;
                             break;
                         }
+                        // 块注释跨行同样触发 ASI（规范：注释里的换行算换行）
+                        if matches!(self.bytes[self.pos], b'\n' | b'\r') {
+                            newline = true;
+                        }
                         self.pos += 1;
                     }
                     if !closed {
                         return Err(Self::err(ErrorKind::Syntax, start, "块注释未闭合"));
                     }
                 }
-                _ => return Ok(()),
+                _ => return Ok(newline),
             }
         }
     }

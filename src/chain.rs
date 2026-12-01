@@ -19,7 +19,6 @@
 //! Chain {
 //!     base: Base::Item,
 //!     base_ty: SegType::Present,
-//!     base_nullable: false,
 //!     segs: [
 //!         Segment::field("detail", SegType::Optional, false),
 //!         Segment::field("logistics_company", SegType::Optional, true),
@@ -112,14 +111,26 @@ pub enum SegType<'s> {
     Optional,
     /// `Object.<string, T>` 字典，`&str` 是元素类型原文（用于检查是否混合类型）
     Map(&'s str),
+    /// 可空字典 `Object.<string, T>|null`：访问语义同 [`SegType::Map`]，
+    /// 但容器可空，后续非可选访问要以 `E_NONOPT_ON_OPTIONAL` 报错。
+    /// 单独成态是因为 `Map` 的可空性不能丢：丢了就等于放过一次真实的 TypeError。
+    OptMap(&'s str),
     /// 推断不出：按"必有值"处理，且不因可空性报错
     Unknown,
 }
 
-impl SegType<'_> {
+impl<'s> SegType<'s> {
     /// 该段是否可能为 null/undefined。
     pub fn is_nullable(self) -> bool {
-        matches!(self, SegType::Optional)
+        matches!(self, SegType::Optional | SegType::OptMap(_))
+    }
+
+    /// 若是字典（可空或非空），返回元素类型原文。
+    pub fn map_value(self) -> Option<&'s str> {
+        match self {
+            SegType::Map(v) | SegType::OptMap(v) => Some(v),
+            _ => None,
+        }
     }
 }
 
@@ -170,8 +181,6 @@ pub struct Chain<'s> {
     pub base: Base<'s>,
     /// 基座本身的类型（`params` 声明为可选时是 `Optional`）
     pub base_ty: SegType<'s>,
-    /// 基座是否可空（等价于 `base_ty.is_nullable()`，单独给出是因为 `item` 恒为对象）
-    pub base_nullable: bool,
     /// 段序列，按 JS 源码顺序
     pub segs: &'s [Segment<'s>],
 }
@@ -182,7 +191,6 @@ impl<'s> Chain<'s> {
         Self {
             base: Base::Item,
             base_ty: SegType::Present,
-            base_nullable: false,
             segs,
         }
     }
@@ -196,7 +204,6 @@ impl<'s> Chain<'s> {
             } else {
                 SegType::Present
             },
-            base_nullable: nullable,
             segs,
         }
     }
@@ -210,7 +217,6 @@ impl<'s> Chain<'s> {
             } else {
                 SegType::Present
             },
-            base_nullable: nullable,
             segs,
         }
     }
@@ -459,43 +465,26 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
             chain.segs[i - 1].ty
         };
         // 混合值类型的字典是契约错误，与访问形态无关（字段/常量下标/变量键都要报）。
-        if let SegType::Map(value) = container_ty {
+        if let Some(value) = container_ty.map_value() {
             if let Some(d) = mixed_map_value(value) {
                 diagnostics.push(d.with_segment(i));
             }
         }
+        let container_nullable = container_ty.is_nullable();
         // 负数、非整数或超出数组下标上界的常量在**数组**上恒为 undefined（4.1），
         // 整条链可直接折成常量。但 `Object.<string, T>` 字典的键是字符串：
         // `obj[-1]` / `obj[1.5]` 查的是 `"-1"` / `"1.5"`，是合法键，不能折掉。
-        if let SegKind::ConstIndex(k) = seg.kind {
-            match container_ty {
-                SegType::Map(_) => {
-                    // 非规范数字键必须走字符串形式；`Step::Index(usize)` 表达不了
-                    if k.is_nan() || k < 0.0 || k.fract() != 0.0 || k >= MAX_ARRAY_INDEX {
-                        diagnostics.push(
-                            Diagnostic::new(
-                                Code::MapNonCanonicalIndex,
-                                format!("字典上的数字键 `{k}` 不是规范数组下标，请改写成字符串键"),
-                            )
-                            .with_segment(i)
-                            .with_suggestion(format!("把 `[{k}]` 改成 `[\"{k}\"]`")),
-                        );
-                        // 不能生成 `Step::Index(k as usize)`：`-1 as usize` 会取到 0、
-                        // `1e300 as usize` 饱和成 usize::MAX，都是指向另一个键的错误指令。
-                        // 这是阻断级诊断，截断 steps 让忽略诊断的调用方也拿不到错误计划。
-                        break;
-                    }
-                }
-                _ => {
-                    if k.is_nan() || k < 0.0 || k.fract() != 0.0 || k >= MAX_ARRAY_INDEX {
-                        constant_undefined = true;
-                        break;
-                    }
-                }
+        let folds_undefined = match seg.kind {
+            SegKind::ConstIndex(k) => {
+                !matches!(container_ty, SegType::Map(_) | SegType::OptMap(_))
+                    && noncanonical_index(k)
             }
-        }
-        let container_nullable = container_ty.is_nullable() || (i == 0 && chain.base_nullable);
+            _ => false,
+        };
 
+        // 可空性判定要排在折叠之前：折叠只说明"取到 undefined"，而 JS 在容器为
+        // null/undefined 时会抛 TypeError——先折叠会把 `item.detail[-1]`（detail
+        // 可空却没写 `?.`）这类真实错误吞掉。
         if container_nullable && !seg.optional {
             diagnostics.push(
                 Diagnostic::new(
@@ -509,7 +498,12 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
                 .with_suggestion(format!("改为 {}", render_path_opt(chain, i))),
             );
         }
-        if seg.optional && !container_nullable && container_ty != SegType::Unknown {
+        // 折叠掉的访问不会生成指令，`?.` 多余与否没有意义，不再告警
+        if seg.optional
+            && !container_nullable
+            && container_ty != SegType::Unknown
+            && !folds_undefined
+        {
             diagnostics.push(
                 Diagnostic::new(
                     Code::RedundantOptionalChain,
@@ -520,9 +514,33 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
             );
         }
 
+        if folds_undefined {
+            constant_undefined = true;
+            break;
+        }
+        if let SegKind::ConstIndex(k) = seg.kind {
+            // 数组上的非规范键已在上面的折叠分支里处理，这里只管字典键
+            if matches!(container_ty, SegType::Map(_) | SegType::OptMap(_)) && noncanonical_index(k)
+            {
+                // 非规范数字键必须走字符串形式；`Step::Index(usize)` 表达不了
+                diagnostics.push(
+                    Diagnostic::new(
+                        Code::MapNonCanonicalIndex,
+                        format!("字典上的数字键 `{k}` 不是规范数组下标，请改写成字符串键"),
+                    )
+                    .with_segment(i)
+                    .with_suggestion(format!("把 `[{k}]` 改成 `[\"{k}\"]`")),
+                );
+                // 不能生成 `Step::Index(k as usize)`：`-1 as usize` 会取到 0、
+                // `1e300 as usize` 饱和成 usize::MAX，都是指向另一个键的错误指令。
+                // 这是阻断级诊断，截断 steps 让忽略诊断的调用方也拿不到错误计划。
+                break;
+            }
+        }
+
         match seg.kind {
             SegKind::Field(name) => {
-                if matches!(container_ty, SegType::Map(_)) {
+                if container_ty.map_value().is_some() {
                     // `m.get("name")` 恒为 Option，与同容器上的 ConstIndex/VarIndex 一致
                     steps.push(Step::MapField(name));
                     returns_option = true;
@@ -539,7 +557,7 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
             SegKind::VarIndex { name, ty } => {
                 // 变量键只对 Map 合法（4.3），容器类型取上一段
                 match container_ty {
-                    SegType::Map(_) => {}
+                    SegType::Map(_) | SegType::OptMap(_) => {}
                     SegType::Unknown => {}
                     _ => diagnostics.push(
                         Diagnostic::new(
@@ -568,6 +586,15 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
         constant_undefined,
         diagnostics,
     }
+}
+
+/// 常量下标是否落在"不是规范数组下标"的范围。
+///
+/// 数组上这类键恒为 `undefined`（整条链可折叠）；字典上它们是合法的字符串键，
+/// 只是 `Step::Index(usize)` 表达不了，必须让调用方改写成字符串形式。
+/// 两处判定共用同一函数，避免"折了却没报 / 报了却没折"的错位。
+fn noncanonical_index(k: f64) -> bool {
+    k.is_nan() || k < 0.0 || k.fract() != 0.0 || k >= MAX_ARRAY_INDEX
 }
 
 /// 把一条链渲染成 JS 风格文本，用于诊断与 `/// js:` 文档注释。
@@ -699,7 +726,7 @@ fn chain_key(chain: &Chain<'_>) -> String {
             out.push(':');
         }
     }
-    out.push_str(if chain.base_ty.is_nullable() || chain.base_nullable {
+    out.push_str(if chain.base_ty.is_nullable() {
         "opt"
     } else {
         "req"
@@ -736,21 +763,26 @@ fn chain_key(chain: &Chain<'_>) -> String {
     out
 }
 
-/// 类型的紧凑表示（写进去重键）：`r` / `o` / `u` / `m(T)`。
+/// 类型的紧凑表示（写进去重键）：`r` / `o` / `u` / `m(T)` / `M(T)`（可空字典）。
 fn push_type_key(out: &mut String, ty: SegType<'_>) {
     match ty {
         SegType::Present => out.push('r'),
         SegType::Optional => out.push('o'),
         SegType::Unknown => out.push('u'),
-        SegType::Map(value) => {
-            out.push_str("m(");
-            // 值类型名同样要长度前缀：它来自 JSDoc，可含 `)`、`|` 等分隔符，
-            // 裸拼接能注入后面的段键，使两条不同链同键同名。
-            out.push_str(&format!("{}:", value.len()));
-            out.push_str(value);
-            out.push(')');
-        }
+        SegType::Map(value) => push_map_key(out, 'm', value),
+        SegType::OptMap(value) => push_map_key(out, 'M', value),
     }
+}
+
+/// 字典键：`m(T)` 非空、`M(T)` 可空，值类型带长度前缀。
+fn push_map_key(out: &mut String, tag: char, value: &str) {
+    out.push(tag);
+    out.push('(');
+    // 值类型名同样要长度前缀：它来自 JSDoc，可含 `)`、`|` 等分隔符，
+    // 裸拼接能注入后面的段键，使两条不同链同键同名。
+    out.push_str(&format!("{}:", value.len()));
+    out.push_str(value);
+    out.push(')');
 }
 
 fn fresh_name(chain: &Chain<'_>, used: &BTreeSet<String>) -> Result<String, Diagnostic> {
@@ -791,7 +823,10 @@ fn base_name(chain: &Chain<'_>) -> String {
         }
         match seg.kind {
             SegKind::Field(name) => out.push_str(&snake(name)),
-            SegKind::ConstIndex(k) if k.fract() == 0.0 && k >= 0.0 => {
+            // 只有真实数组下标才进名字：`1e300 as u64` 会饱和成 u64::MAX，
+            // 与 `[18446744073709551615]` 撞名；超出上界与负数统一记 `i_invalid`
+            // （与 `plan` 折叠成常量 undefined 用同一个判定）。
+            SegKind::ConstIndex(k) if !noncanonical_index(k) => {
                 out.push_str(&format!("i{}", k as u64));
             }
             SegKind::ConstIndex(_) => out.push_str("i_invalid"),
@@ -972,6 +1007,7 @@ pub fn whitelisted_method(name: &str) -> Option<WhitelistedMethod> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapType<'s> {
     value: &'s str,
+    nullable: bool,
 }
 
 impl<'s> MapType<'s> {
@@ -979,33 +1015,49 @@ impl<'s> MapType<'s> {
     pub fn value(&self) -> &'s str {
         self.value
     }
+
+    /// 字典本身是否可为 `null`（`Object.<string, T>|null`）。
+    pub fn is_nullable(&self) -> bool {
+        self.nullable
+    }
+
+    /// 转成链段类型：可空字典给 [`SegType::OptMap`]，否则 [`SegType::Map`]。
+    pub fn seg_type(&self) -> SegType<'s> {
+        if self.nullable {
+            SegType::OptMap(self.value)
+        } else {
+            SegType::Map(self.value)
+        }
+    }
 }
 
 /// 从 JSDoc 类型串里识别字典类型（规范 4.3）。
 ///
-/// 接受三种等价写法：
+/// 接受这些写法：
 ///
 /// - `Object.<string, string>`
 /// - `Object<string, number>`（无空格、无点）
 /// - `{[k: string]: Foo}`
+/// - 上面任意一种再加顶层 `| null` / `| undefined` / `| void`（判为可空字典）
 ///
 /// 返回：
 ///
-/// - `Ok(None)`：不是字典（键不是 `string`，或根本不是对象类型）；
+/// - `Ok(None)`：不是字典（键不是 `string`，不是对象类型，或联合了别的类型）；
 /// - `Ok(Some(..))`：字典，元素类型唯一；
 /// - `Err(..)`：字典但元素类型混合（`E_MAP_VALUE_MIXED`）。
+///
+/// 注意 `Object.<string, string>|null` 这类写法**不能**在剥 `>` 之前做判断：
+/// 结尾是 `null` 而不是 `>`，`strip_suffix('>')` 会静默失败，把 `string>|null`
+/// 当成元素类型（可空性丢失、值类型变成垃圾串）。所以先按顶层 `|` 拆联合。
 pub fn jsdoc_map(jsdoc: &str) -> Result<Option<MapType<'_>>, Diagnostic> {
-    let t = jsdoc.trim();
-    let t = t
-        .strip_prefix('{')
-        .and_then(|s| s.strip_suffix('}'))
-        .map_or(t, str::trim);
+    let (t, nullable) = strip_wrappers_and_union(jsdoc.trim());
 
-    let (key, value) = if let Some(rest) = t
-        .strip_prefix("Object.<")
-        .or_else(|| t.strip_prefix("Object<"))
-    {
-        let rest = rest.strip_suffix('>').unwrap_or(rest);
+    let (key, value) = if let Some(rest) = object_generic(t) {
+        // 联合成员已剥离，这里的结尾必须是 `>`；不是就说明类型串本身残缺，
+        // 与其猜一个值类型，不如判成"不是字典"。
+        let Some(rest) = rest.strip_suffix('>') else {
+            return Ok(None);
+        };
         match split_top_level(rest) {
             Some((k, v)) => (k, v),
             None => return Ok(None),
@@ -1024,17 +1076,135 @@ pub fn jsdoc_map(jsdoc: &str) -> Result<Option<MapType<'_>>, Diagnostic> {
         return Ok(None);
     };
 
-    if key.trim() != "string" {
+    if !key.trim().eq_ignore_ascii_case("string") {
         return Ok(None);
     }
-    let value = value.trim();
-    if value.is_empty() {
+    let value = peel_parens(value.trim());
+    if value.is_empty() || !brackets_balanced(value) {
         return Ok(None);
     }
+    // `Object.<string, null>` / `undefined` 没有可生成的元素类型，判成"不是字典"
+    if matches!(
+        value.to_ascii_lowercase().as_str(),
+        "null" | "undefined" | "void"
+    ) {
+        return Ok(None);
+    }
+    // 元素类型自身的顶层 `|`（`Object.<string, A|B>`）是唯一的 T，必须报错；
+    // 这里不能先拆联合，否则会把 `A|B` 的 `|` 当成"可空"处理。
+    // 括号会遮蔽这个 `|`（`Object.<string, (A|B)>`），所以先剥括号再判。
     if has_top_level_separator(value) {
         return Err(mixed(value));
     }
-    Ok(Some(MapType { value }))
+    Ok(Some(MapType { value, nullable }))
+}
+
+/// 逐层剥掉 `{...}` 包裹与顶层 `| null` / `| undefined` / `| void`。
+///
+/// 两种包裹会互相遮挡（`{Object.<string,T>|null}`），所以最多迭代三轮。
+fn strip_wrappers_and_union(mut t: &str) -> (&str, bool) {
+    let mut nullable = false;
+    for _ in 0..3 {
+        let inner = strip_outer_braces(t);
+        let stripped = inner != t;
+        t = inner;
+        let (ty, nul) = split_nullable_union(t);
+        let unioned = !std::ptr::eq(ty, t);
+        if unioned {
+            nullable |= nul;
+            t = ty;
+        }
+        if !stripped && !unioned {
+            break;
+        }
+    }
+    (t, nullable)
+}
+
+/// 首尾是成对的 `{}` 或 `()` 时剥一层。
+///
+/// JSDoc 里带括号的联合很常见：`{(Object.<string, string>|null)}`。
+fn strip_outer_braces(s: &str) -> &str {
+    for (open, close) in [('{', '}'), ('(', ')')] {
+        if let Some(inner) = s.strip_prefix(open).and_then(|x| x.strip_suffix(close)) {
+            // `{a} | {b}` 的首 `{` 与尾 `}` 并不配对，剥了会破坏结构
+            let mut depth = 0i32;
+            for c in inner.chars() {
+                if c == open {
+                    depth += 1;
+                } else if c == close {
+                    depth -= 1;
+                    if depth < 0 {
+                        return s;
+                    }
+                }
+            }
+            if depth == 0 {
+                return inner.trim();
+            }
+        }
+    }
+    s
+}
+
+/// 顶层 `|` 拆联合：只剩一个非空成员时返回 (该成员, true)，否则原样返回。
+fn split_nullable_union(s: &str) -> (&str, bool) {
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let mut members: Vec<&str> = Vec::new();
+    for (i, c) in s.char_indices() {
+        match c {
+            '{' | '[' | '(' | '<' => depth += 1,
+            '}' | ']' | ')' | '>' => depth -= 1,
+            '|' if depth == 0 => {
+                members.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if members.is_empty() {
+        return (s, false);
+    }
+    members.push(s[start..].trim());
+    let mut non_null = members.iter().copied().filter(|m| {
+        !matches!(
+            m.to_ascii_lowercase().as_str(),
+            "null" | "undefined" | "void"
+        )
+    });
+    let (Some(only), None) = (non_null.next(), non_null.next()) else {
+        // 多个非空成员（`Object.<string,A>|Object.<string,B>`）不是单一字典
+        return (s, false);
+    };
+    if only.is_empty() {
+        return (s, false);
+    }
+    (only, true)
+}
+
+fn object_generic(s: &str) -> Option<&str> {
+    ["Object.<", "Object<", "object.<", "object<"]
+        .iter()
+        .find_map(|p| s.strip_prefix(p))
+}
+
+/// `<>` 是否成对且不到负深度。
+fn brackets_balanced(s: &str) -> bool {
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 fn mixed(value: &str) -> Diagnostic {
@@ -1043,6 +1213,19 @@ fn mixed(value: &str) -> Diagnostic {
         format!("`Object.<string, {value}>` 的元素类型不唯一，`Map<String, T>` 要求单一 T"),
     )
     .with_suggestion("拆成两个字段，或把元素类型收窄成具体类型")
+}
+
+/// 剥掉成对的包裹括号（只剥 `()`，`{}` 是对象字面量，不能动）。
+fn peel_parens(mut s: &str) -> &str {
+    loop {
+        let inner = strip_outer_braces(s);
+        // strip_outer_braces 也可能剥 `{}`；这里只接受剥掉括号的结果
+        if inner != s && s.starts_with('(') && s.ends_with(')') {
+            s = inner;
+        } else {
+            return s;
+        }
+    }
 }
 
 /// 在顶层逗号处切分（尊重 `{}`/`[]`/`()`/`<>` 的嵌套）。
@@ -1503,6 +1686,59 @@ mod tests {
     }
 
     #[test]
+    fn folded_index_does_not_hide_optional_type_error() {
+        // `item.detail[-1]`：detail 可空却没写 `?.`，JS 会抛 TypeError。
+        // 折叠成常量 undefined 不能把这个错误吞掉，所以可空性判定排在折叠之前。
+        let segs = [
+            seg("detail", SegType::Optional, false),
+            Segment::const_index(-1.0, SegType::Present, false),
+        ];
+        let p = plan(&Chain::item(&segs));
+        assert!(p.is_constant_undefined());
+        assert!(p.has_errors());
+        assert_eq!(p.diagnostics()[0].code(), Code::NonOptOnOptional);
+
+        // 写了 `?.` 就没有 TypeError，折叠后也不再报"`?.` 多余"
+        let ok = [
+            seg("detail", SegType::Optional, false),
+            Segment::const_index(-1.0, SegType::Present, true),
+        ];
+        let p = plan(&Chain::item(&ok));
+        assert!(p.is_constant_undefined());
+        assert!(!p.has_warnings());
+        assert!(p.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn index_names_use_real_array_bounds() {
+        // `1e300 as u64` 饱和成 u64::MAX，会与 `[18446744073709551615]` 撞名
+        let big = [Segment::const_index(1e300, SegType::Present, false)];
+        let real = [Segment::const_index(
+            18446744073709551615.0,
+            SegType::Present,
+            false,
+        )];
+        let names = assign_names(&[Chain::item(&big), Chain::item(&real)]).unwrap();
+        assert_eq!(names[0].fn_name(), "i_invalid");
+        assert_eq!(names[1].fn_name(), "i_invalid__2");
+
+        let zero = [Segment::const_index(0.0, SegType::Present, false)];
+        assert_eq!(
+            assign_names(&[Chain::item(&zero)]).unwrap()[0].fn_name(),
+            "i0"
+        );
+        let top = [Segment::const_index(
+            MAX_ARRAY_INDEX,
+            SegType::Present,
+            false,
+        )];
+        assert_eq!(
+            assign_names(&[Chain::item(&top)]).unwrap()[0].fn_name(),
+            "i_invalid"
+        );
+    }
+
+    #[test]
     fn map_value_name_cannot_inject_dedup_key() {
         // JSDoc 值类型可含 `)`/`|`，裸拼接会让两条不同链撞键、同名
         let a_segs = [seg("y)", SegType::Present, false)];
@@ -1510,13 +1746,11 @@ mod tests {
         let a = Chain {
             base: Base::Item,
             base_ty: SegType::Map("x"),
-            base_nullable: false,
             segs: &a_segs,
         };
         let b = Chain {
             base: Base::Item,
             base_ty: SegType::Map("x)|r.2:y"),
-            base_nullable: false,
             segs: &b_segs,
         };
         let names = assign_names(&[a, b]).unwrap();

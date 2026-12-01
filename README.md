@@ -81,7 +81,8 @@ let hit: bool = program.eval(row, Some(params))?;                               
 ## 编译期检查 API（供 codegen 复用）
 
 `chain` 把段序列变成生成计划、诊断与确定性命名；`nulls` 用本 crate 词法器扫
-`=== null` / `=== undefined` / `typeof … === "undefined"` / `void 0`。
+`=== null` / `== null` / `=== undefined` / `typeof … === "undefined"` / `void 0`
+（宽松与严格都记，报不报错由 `NullMode` 决定）。
 
 ```rust
 use js2rust_predicate::chain::{self, Chain, SegType, Step, Segment};
@@ -95,8 +96,11 @@ assert_eq!(plan.steps()[0], Step::OptField("detail"));
 assert!(plan.returns_option());
 ```
 
-`Step` 描述"这一段取到什么"：`Field` 非空、`OptField` 可空、`Index`/`VarIndex` 恒 `Option`；
-`?` 记在下一步开头，按 `Step::is_option()` 记账。命名确定：同形链共享函数名，冲突加
+`Step` 描述"这一段取到什么"：`Field` 非空、`OptField` 可空、`MapField` 字典取键、
+`Index`/`VarIndex` 恒 `Option`；`?` 记在下一步开头，按 `Step::is_option()` 记账。
+`chain::jsdoc_map` 识别 `Object.<string, T>` / `{[k: string]: T}`，并支持顶层
+`| null` / `| undefined`（含 `{(...)}` 包裹），结果经 `MapType::seg_type()` 给出
+`SegType::Map` 或可空的 `SegType::OptMap`。命名确定：同形链共享函数名，冲突加
 `__2`，保留字加 `_v`。诊断码见 `E_*`/`W_*`；完整示例 `examples/chain_check.rs`。
 
 ## 审计

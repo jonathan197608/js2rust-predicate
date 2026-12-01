@@ -52,6 +52,11 @@ impl<'a> Parser<'a> {
         self.toks.get(self.pos + n).map(|t| &t.tok)
     }
 
+    /// 当前记号之前是否跨过物理换行（ASI 的判据）。
+    fn newline_before(&self) -> bool {
+        self.toks.get(self.pos).is_some_and(|t| t.newline_before)
+    }
+
     fn offset(&self) -> usize {
         self.toks
             .get(self.pos)
@@ -170,12 +175,14 @@ impl<'a> Parser<'a> {
         // 先占槽位，再解析取值：取值里可能出现 `.some` 回调参数，槽位顺序才不会串
         let slot = self.alloc_slot(name)?;
         let value = self.expr()?;
-        // JS 要求声明以分号或 ASI 换行结束；本 crate 的词法器不保留换行信息，
-        // 因此统一要求显式分号，否则 `const a = 1 a === 1` 会被静默接受。
-        if !matches!(self.peek(), Tok::Semi) {
+        // 声明以分号或 ASI 换行结束：`const a = 1` 换行后写下一句是合法的，
+        // 同一行的 `const a = 1 a === 1` 是语法错误。词法器给了换行事实，
+        // 两种情形才能同时判对（否则要么放过错的、要么拒掉对）。
+        if matches!(self.peek(), Tok::Semi) {
+            self.bump();
+        } else if !self.newline_before() {
             return Err(self.syntax("声明缺少 `;`"));
         }
-        self.bump();
         self.node()?;
         Ok(Some(Binding { slot, value }))
     }
@@ -806,7 +813,8 @@ mod tests {
     }
 
     #[test]
-    fn declarations_require_semicolons() {
+    fn declarations_end_at_semicolon_or_newline() {
+        // 同一行缺分号是语法错误（JS 也不会做 ASI）
         for src in [
             "const a = 1 a === 1",
             "let a = 1 a === 1",
@@ -815,6 +823,17 @@ mod tests {
             assert_eq!(kind_of(src), ErrorKind::Syntax, "{src}");
         }
         ok("const a = 1; a === 1");
+
+        // 换行结尾就是合法的 ASI，语料里 14 条都是这种写法
+        ok("const a = 1\na === 1");
+        ok("var a = 1\nvar b = 2\n!!(a && b)");
+        ok("const a = 1\r\na === 1");
+        // 块注释里的换行同样触发 ASI
+        ok("const a = 1 /* x\n y */\na === 1");
+        // 行尾注释不是换行前的最后记号时不能当 ASI
+        assert_eq!(kind_of("const a = 1 /* x */ a === 1"), ErrorKind::Syntax);
+        // 表达式本身可以跨行：换行不打断运算符，此时不做 ASI
+        ok("const a = 1\n === 1\na");
     }
 
     #[test]

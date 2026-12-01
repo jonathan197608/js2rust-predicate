@@ -142,3 +142,116 @@ fn folded_constant_undefined_is_reported() {
     assert!(p.steps().is_empty());
     assert!(p.diagnostics().is_empty());
 }
+
+#[test]
+fn nullable_map_union_keeps_nullability() {
+    // `| null` 是语料里最常见的联合写法（宽松比较 111 处）。
+    // 剥 `>` 之前先拆联合，否则结尾的 `null` 会让 `strip_suffix('>')` 静默失败，
+    // 元素类型变成 `string>|null` 并把可空性丢掉。
+    for src in [
+        "Object.<string, string>|null",
+        "{Object.<string, number>|null}",
+        "Object.<string, string> | undefined",
+        "null|Object.<string, string>",
+        "{[k: string]: number} | null",
+        "(Object.<string, string>|null)",
+        "{(Object.<string, boolean>|null)}",
+    ] {
+        let m = chain::jsdoc_map(src).expect("合法").expect("是字典");
+        assert!(m.is_nullable(), "{src}");
+        assert!(
+            !m.value().contains('|'),
+            "{src} 的值类型不该带联合残渣：{}",
+            m.value()
+        );
+        assert!(matches!(m.seg_type(), SegType::OptMap(_)), "{src}");
+    }
+
+    // 非可空写法不受影响
+    let plain = chain::jsdoc_map("Object.<string, string>")
+        .expect("合法")
+        .expect("是字典");
+    assert!(!plain.is_nullable());
+    assert_eq!(plain.seg_type(), SegType::Map("string"));
+
+    // 联合了别的容器类型就不是单一字典
+    assert!(
+        chain::jsdoc_map("Object.<string, string>|Array<string>")
+            .expect("可解析")
+            .is_none()
+    );
+    // 元素类型只有 null/undefined 时没有可生成的值类型，不算字典
+    assert!(
+        chain::jsdoc_map("Object.<string, null>")
+            .expect("可解析")
+            .is_none()
+    );
+    assert!(
+        chain::jsdoc_map("Object.<string, (undefined)>")
+            .expect("可解析")
+            .is_none()
+    );
+    // 结尾多一个 `>` 是残缺类型，不能猜个值类型糊过去
+    assert!(
+        chain::jsdoc_map("Object.<string, string>>")
+            .expect("可解析")
+            .is_none()
+    );
+    // 值类型自身联合仍然是 E_MAP_VALUE_MIXED，括号不能把它藏起来
+    assert!(chain::jsdoc_map("Object.<string, string|number>").is_err());
+    assert!(chain::jsdoc_map("Object.<string, (string|number)>").is_err());
+    // 括号包起来的单一类型照常识别
+    let wrapped = chain::jsdoc_map("Object.<string, (string)>")
+        .expect("合法")
+        .expect("是字典");
+    assert_eq!(wrapped.value(), "string");
+}
+
+#[test]
+fn nullable_map_container_requires_optional_chain() {
+    let bare = [
+        seg("tags", SegType::OptMap("string"), false),
+        seg("x", SegType::Present, false),
+    ];
+    let p = chain::plan(&Chain::item(&bare));
+    assert_eq!(p.steps(), &[Step::OptField("tags"), Step::MapField("x")]);
+    assert!(p.returns_option());
+    assert_eq!(p.diagnostics()[0].code(), Code::NonOptOnOptional);
+
+    // `item.tags?.x`：`?.` 记在 `x` 上，不再报错
+    let ok = [
+        seg("tags", SegType::OptMap("string"), false),
+        seg("x", SegType::Present, true),
+    ];
+    let p = chain::plan(&Chain::item(&ok));
+    assert!(p.diagnostics().is_empty());
+    assert!(p.returns_option());
+
+    // 可空字典上的变量键同样合法，且退化为 Option
+    let vk = [
+        seg("tags", SegType::OptMap("string"), false),
+        Segment::var_index("k", IndexTy::I64, SegType::Present, true),
+    ];
+    let p = chain::plan(&Chain::item(&vk));
+    assert!(p.diagnostics().is_empty());
+    assert_eq!(p.steps()[1], Step::VarIndex(IndexTy::I64));
+
+    // 可空字典上的非规范数字键仍走字符串形式检查
+    let neg = [
+        seg("tags", SegType::OptMap("string"), false),
+        Segment::const_index(-1.0, SegType::Present, true),
+    ];
+    let p = chain::plan(&Chain::item(&neg));
+    assert_eq!(p.diagnostics()[0].code(), Code::MapNonCanonicalIndex);
+}
+
+#[test]
+fn nullable_and_plain_map_get_distinct_names() {
+    // 同一路径在 `Object.<string,T>` 与 `Object.<string,T>|null` 下的生成签名不同，
+    // 去重键必须带上可空性，否则两条链同名但签名不一致
+    let plain = [seg("tags", SegType::Map("string"), false)];
+    let nullable = [seg("tags", SegType::OptMap("string"), false)];
+    let names =
+        chain::assign_names(&[Chain::item(&plain), Chain::item(&nullable)]).expect("命名不冲突");
+    assert_ne!(names[0].fn_name(), names[1].fn_name());
+}
