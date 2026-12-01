@@ -206,8 +206,21 @@ impl<'a> Parser<'a> {
             if prec < min_prec {
                 break;
             }
+            // JS 规定 `??` 不能与 `&&`/`||` 在同层直接混用（SyntaxError），
+            // 只能靠括号分层。这里按同样规则拒绝，避免"看起来能跑、语义随实现漂移"。
+            if let Some(bare) = bare_logical(&lhs) {
+                if op == BinOp::Nullish && bare != BinOp::Nullish {
+                    return Err(self.syntax("`??` 不能与 `&&`/`||` 直接混用，请加括号"));
+                }
+                if op != BinOp::Nullish && bare == BinOp::Nullish {
+                    return Err(self.syntax("`??` 不能与 `&&`/`||` 直接混用，请加括号"));
+                }
+            }
             self.bump();
             let rhs = self.binary(prec + 1)?;
+            if op == BinOp::Nullish && bare_logical(&rhs).is_some() {
+                return Err(self.syntax("`??` 不能与 `&&`/`||` 直接混用，请加括号"));
+            }
             self.node()?;
             lhs = Expr::Binary {
                 op,
@@ -221,6 +234,9 @@ impl<'a> Parser<'a> {
     fn peek_binop(&self) -> Result<Option<(BinOp, u8)>, Error> {
         Ok(Some(match self.peek() {
             Tok::Op(Op::OrOr) => (BinOp::Or, 1),
+            // `??` 与 `||` 同级：这样 `a ?? b ?? c` 自然左结合，
+            // 而 `a ?? b || c` 会在 `binary()` 的混用检查里被拒。
+            Tok::Op(Op::Nullish) => (BinOp::Nullish, 1),
             Tok::Op(Op::AndAnd) => (BinOp::And, 2),
             Tok::Op(Op::Eq3) => (BinOp::Eq3, 3),
             Tok::Op(Op::Ne3) => (BinOp::Ne3, 3),
@@ -591,6 +607,20 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// 未被括号包裹的 `&&`/`||`/`??` 节点。
+///
+/// JS 的混用限制只针对**同一层**：`(a && b) ?? c` 合法，`a && b ?? c` 非法。
+/// `Expr::Group` 是显式节点，正好用来区分这两种写法。
+fn bare_logical(e: &Expr) -> Option<BinOp> {
+    match e {
+        Expr::Binary {
+            op: op @ (BinOp::And | BinOp::Or | BinOp::Nullish),
+            ..
+        } => Some(*op),
+        _ => None,
+    }
+}
+
 /// JS 保留字与字面量不能作形参名（Node 会报 SyntaxError）。
 fn is_reserved_param(name: &str) -> bool {
     matches!(
@@ -665,6 +695,27 @@ mod tests {
         ok("-1 < item.n && item.n <= 10");
         ok("(item.a || item.b) && !(item.c != 0)");
         ok("item.a\n  &&\n  item.b");
+        // `??` 契约：同级左结合，与 `&&`/`||` 混用必须加括号
+        ok("item.a ?? ''");
+        ok("item.a ?? item.b ?? ''");
+        ok("(item.a || item.b) ?? ''");
+        ok("item.a ?? (item.b || item.c)");
+        ok("item.a ?? (item.b && item.c)");
+        ok("item?.a ?? item.b.c");
+        ok("(item.a ?? '') !== ''");
+    }
+
+    #[test]
+    fn rejects_nullish_mixing_without_parens() {
+        // JS 语义：nullish 与逻辑运算同层混用是 SyntaxError
+        assert_eq!(kind_of("item.a || item.b ?? ''"), ErrorKind::Syntax);
+        assert_eq!(kind_of("item.a ?? item.b || item.c"), ErrorKind::Syntax);
+        assert_eq!(kind_of("item.a && item.b ?? ''"), ErrorKind::Syntax);
+        assert_eq!(kind_of("item.a ?? item.b && item.c"), ErrorKind::Syntax);
+        // `?` 三元仍然不支持，别被 `??` 的加入顺带放过
+        assert_eq!(kind_of("item.a ? 1 : 2"), ErrorKind::Unsupported);
+        // `??=` 是赋值，按既有契约拒绝：`??` 的右值位置先撞上 `=`，报 Syntax
+        assert_eq!(kind_of("item.a ??= 1"), ErrorKind::Syntax);
     }
 
     #[test]

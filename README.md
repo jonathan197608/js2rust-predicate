@@ -34,7 +34,7 @@ let hit: bool = program.eval(row, Some(params))?;                               
 
 **支持**：数字（含 `.5`/`0.`/指数）、字符串、`true`/`false`/`null`、数组字面量；
 `item`/`params`；`.name`/`?.name`/`["name"]`/`[0]`；比较 `=== !== == != > >= < <=`；
-逻辑 `&& || !`；`const`/`let`/`var` 多语句（末条为结果）；白名单调用 `.includes`、
+逻辑 `&& || !`、空值合并 `??`（只在左值为 `null`/`undefined` 时取右值，`0`/`''`/`false` 原样保留；与 `&&`/`||` 同层混用必须加括号，与 JS 一致）；`const`/`let`/`var` 多语句（末条为结果）；白名单调用 `.includes`、
 `.some(c => expr)`、`.indexOf`、`Array.isArray`、`parseInt`；`.length`；仅常量片段的
 模板字面量。
 

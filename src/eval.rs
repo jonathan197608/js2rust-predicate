@@ -290,6 +290,16 @@ fn eval_node<'a, D: Data<'a>>(
                 Ok(norm(eval_node(r, cx, slots)?))
             }
         }
+        // `??` 只看 null/undefined，不看 falsy：`0 ?? 1` → 0、`'' ?? 'x'` → ''。
+        // 可选链短路的哨兵先归一成 undefined，所以 `item?.a ?? b` 在 item 缺失时取 b，
+        // 与 JS 把 `(item?.a)` 当 undefined 再合并一致。
+        Node::Nullish(l, r) => {
+            let lv = norm(eval_node(l, cx, slots)?);
+            match lv {
+                Val::Null | Val::Undefined => Ok(norm(eval_node(r, cx, slots)?)),
+                other => Ok(other),
+            }
+        }
         Node::StrictEq(l, r) => {
             let lv = norm(eval_node(l, cx, slots)?);
             let rv = norm(eval_node(r, cx, slots)?);

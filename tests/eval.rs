@@ -765,3 +765,99 @@ fn to_primitive_comparisons_are_explicitly_unsupported() {
     let r = compile("item.arr === 'x'").unwrap();
     assert!(!r.eval(obj(&kv), None).unwrap());
 }
+
+// ---- `??`（空值合并）----
+//
+// 与 `||` 的关键差异：`0`/`''`/`false` 都不是 nullish，`??` 不取右值。
+// 这些用例把差异钉住，避免有人日后图省事把它改写成 `||`。
+
+#[test]
+fn nullish_keeps_falsy_left_value() {
+    // 换成 `||` 会得到 false：这正是 `??` 不能被 `||` 顶替的原因
+    let p = compile("(item.v ?? 'fallback') !== 'fallback'").unwrap();
+
+    let zeros = [("v", Json::Num(0.0))];
+    assert!(p.eval(obj(&zeros), None).unwrap());
+    let empty = [("v", Json::Str(""))];
+    assert!(p.eval(obj(&empty), None).unwrap());
+    let no = [("v", Json::Bool(false))];
+    assert!(p.eval(obj(&no), None).unwrap());
+    // 缺失才取右值
+    let plain = [("code", Json::Str("A"))];
+    assert!(!p.eval(obj(&plain), None).unwrap());
+    let nulls = [("v", Json::Null)];
+    assert!(!p.eval(obj(&nulls), None).unwrap());
+}
+
+#[test]
+fn nullish_takes_right_on_null_or_undefined() {
+    let p = compile("(item.missing ?? 'fallback') === 'fallback'").unwrap();
+    let plain = [("code", Json::Str("A"))];
+    assert!(p.eval(obj(&plain), None).unwrap());
+    let nulls = [("missing", Json::Null)];
+    assert!(p.eval(obj(&nulls), None).unwrap());
+    let hit = [("missing", Json::Str("x"))];
+    assert!(!p.eval(obj(&hit), None).unwrap());
+
+    let q = compile("item.missing ?? true").unwrap();
+    assert!(q.eval(obj(&plain), None).unwrap());
+    assert!(q.eval(obj(&nulls), None).unwrap());
+    let f = [("missing", Json::Bool(false))];
+    assert!(!q.eval(obj(&f), None).unwrap());
+}
+
+#[test]
+fn nullish_on_optional_chain() {
+    // 可选链短路成 undefined，`??` 视为 nullish → 取右值
+    let p = compile("(item.import?.link_phone ?? '') === ''").unwrap();
+    let plain = [("code", Json::Str("A"))];
+    assert!(p.eval(obj(&plain), None).unwrap());
+
+    let phone = [("link_phone", Json::Str("138"))];
+    let import = obj(&phone);
+    let kv = [("import", import)];
+    assert!(!p.eval(obj(&kv), None).unwrap());
+}
+
+#[test]
+fn nullish_chains_left_associative() {
+    let p = compile("(item.a ?? item.b ?? 'x') === 'x'").unwrap();
+    let plain = [("code", Json::Str("A"))];
+    assert!(p.eval(obj(&plain), None).unwrap());
+
+    let b = [("b", Json::Str("y"))];
+    assert!(!p.eval(obj(&b), None).unwrap());
+
+    let a = [("a", Json::Null), ("b", Json::Str("y"))];
+    assert!(!p.eval(obj(&a), None).unwrap());
+
+    let both = [("a", Json::Str("z")), ("b", Json::Str("y"))];
+    assert!(!p.eval(obj(&both), None).unwrap());
+}
+
+#[test]
+fn nullish_works_with_includes_and_params() {
+    let p = compile("(item.import?.link_phone ?? '').includes(params.phone)").unwrap();
+    let phone = [("phone", Json::Str("138"))];
+    let params = obj(&phone);
+
+    // import 缺失 → '' 不含 '138'
+    let plain = [("code", Json::Str("A"))];
+    assert!(!p.eval(obj(&plain), Some(params)).unwrap());
+
+    let hit_kv = [("link_phone", Json::Str("13800000000"))];
+    let import = obj(&hit_kv);
+    let kv = [("import", import)];
+    assert!(p.eval(obj(&kv), Some(params)).unwrap());
+}
+
+#[test]
+fn nullish_coalesces_to_bool_result() {
+    let p = compile("item.flag ?? false").unwrap();
+    let plain = [("code", Json::Str("A"))];
+    assert!(!p.eval(obj(&plain), None).unwrap());
+    let t = [("flag", Json::Bool(true))];
+    assert!(p.eval(obj(&t), None).unwrap());
+    let f = [("flag", Json::Bool(false))];
+    assert!(!p.eval(obj(&f), None).unwrap());
+}

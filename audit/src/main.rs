@@ -5,6 +5,7 @@
 //! ```text
 //! cargo run -p audit --release -- extract --repo <znpt 仓库> --out audit/corpus
 //! cargo run -p audit --release -- compare --repo <znpt 仓库>
+//! cargo run -p audit --release -- nullish      # `??` 语法差分（不依赖仓库）
 //! ```
 //!
 //! 语料与报告都不入库（`audit/corpus/`、`audit/reports/` 已 gitignore）。
@@ -13,6 +14,7 @@ mod adapt;
 mod compare;
 mod extract;
 mod legacy;
+mod nullish;
 mod rows;
 
 use std::path::PathBuf;
@@ -30,6 +32,9 @@ fn main() {
             let entries = extract::scan(&repo);
             extract::dump(&entries, PathBuf::from(&out).as_path());
             println!("提取完成：{} 条，写入 {}", entries.len(), out);
+        }
+        "nullish" => {
+            std::process::exit(nullish::run());
         }
         "compare" => {
             let r = compare::run(&repo);

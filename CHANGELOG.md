@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- **空值合并 `??`**：新增运算符，语义严格对齐 JS —— 只在左值为 `null`/`undefined`
+  时求右值；`0`/`''`/`false`/`NaN` 等 falsy 值原样保留（这正是不能拿 `||` 顶替的原因）。
+  可选链短路的哨兵先归一成 `undefined` 再判空，因此 `item?.a ?? b` 在 `item` 缺失时取 `b`。
+  编译期与 `&&`/`||` 同层混用直接报 `Syntax`（`a || b ?? c` 必须写成 `(a || b) ?? c`），
+  左值常量可折叠；`??=` 仍按"赋值"拒绝。
+  差分验证：`audit nullish` 11 条表达式 × 28 行 = 308 组，与 rquickjs 0.6.2 零差异；
+  业务语料回归 30 770 组硬差异 0。
+
 ### Fixed（第六轮复查 · 检查侧与 ASI）
 
 - **JSDoc 字典的 `|null` 联合**：`Object.<string, string>|null` 原先因 `strip_suffix('>')`

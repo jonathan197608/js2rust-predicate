@@ -120,6 +120,8 @@ pub(crate) enum Node {
     And(Box<Node>, Box<Node>),
     /// `||`
     Or(Box<Node>, Box<Node>),
+    /// `??`：左值 null/undefined 时求右值，其余情况返回左值
+    Nullish(Box<Node>, Box<Node>),
     /// `===`
     StrictEq(Box<Node>, Box<Node>),
     /// `==`
@@ -275,6 +277,9 @@ fn build(e: &Expr) -> Result<Node, Error> {
                 let short = match op {
                     BinOp::And => !const_truthy(c),
                     BinOp::Or => const_truthy(c),
+                    // 左值已确定非空值时可跳过右值，与 `&&` / `||` 同一约定：
+                    // 契约外的语法出现在右值里不影响整条表达式成立。
+                    BinOp::Nullish => !const_nullish(c),
                     _ => false,
                 };
                 if short {
@@ -292,6 +297,11 @@ fn build(e: &Expr) -> Result<Node, Error> {
                     (Node::Const(c), _) if const_truthy(c) => Node::Const(c.clone()),
                     (Node::Const(_), _) => r,
                     _ => Node::Or(Box::new(l), Box::new(r)),
+                },
+                BinOp::Nullish => match (&l, &r) {
+                    (Node::Const(c), _) if const_nullish(c) => r,
+                    (Node::Const(c), _) => Node::Const(c.clone()),
+                    _ => Node::Nullish(Box::new(l), Box::new(r)),
                 },
                 BinOp::Eq3 => match (&l, &r) {
                     (Node::Const(a), Node::Const(b)) => {
@@ -405,6 +415,10 @@ fn const_truthy(c: &ConstVal) -> bool {
         ConstVal::Num(n) => *n != 0.0 && !n.is_nan(),
         ConstVal::Str(s) => !s.is_empty(),
     }
+}
+
+fn const_nullish(c: &ConstVal) -> bool {
+    matches!(c, ConstVal::Undefined | ConstVal::Null)
 }
 
 fn const_strict_eq(a: &ConstVal, b: &ConstVal) -> bool {

@@ -23,6 +23,8 @@ pub(crate) struct Binding {
 pub(crate) enum BinOp {
     And,
     Or,
+    /// `??`：左值为 null/undefined 时取右值，其余情况原样返回左值
+    Nullish,
     Eq3,
     Ne3,
     Eq2,

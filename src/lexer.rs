@@ -26,6 +26,8 @@ pub(crate) enum Op {
     Slash,
     Percent,
     Assign,
+    /// `??`（空值合并）：只在左值为 null/undefined 时取右值
+    Nullish,
 }
 
 /// 模板字面量的一个片段。
@@ -199,6 +201,12 @@ impl<'a> Lexer<'a> {
                 if self.peek_at(1) == Some(b'.') {
                     self.pos += 2;
                     Ok(Tok::OptDot)
+                } else if self.peek_at(1) == Some(b'?') {
+                    // `??` 与 `?.` 都以 `?` 开头，必须先判 `?.`：`?.[` 是可选下标。
+                    // `??=` 交给解析器：这里产出 `Op::Nullish` + `Op::Assign`，
+                    // 赋值在 `peek_binop` 里按契约拒绝。
+                    self.pos += 2;
+                    Ok(Tok::Op(Op::Nullish))
                 } else {
                     Err(Self::err(
                         ErrorKind::Unsupported,
