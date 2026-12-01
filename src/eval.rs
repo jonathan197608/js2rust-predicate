@@ -148,6 +148,8 @@ fn eval_node<'a, D: Data<'a>>(
     match n {
         Node::Const(c) => Ok(const_to_val(c)),
         Node::Item => Ok(val_of(cx.row)),
+        // 括号打断可选链：`(item?.a)` 的值是普通 undefined，外层的 `.length` 会抛错
+        Node::Group(inner) => Ok(norm(eval_node(inner, cx, slots)?)),
         // `params` 缺省时生产端是 `JSON.parse("{}")`，即空对象；不是 undefined
         Node::Params => Ok(match cx.params {
             Some(p) => val_of(p),

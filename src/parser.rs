@@ -408,7 +408,9 @@ impl<'a> Parser<'a> {
                     return Err(self.syntax("括号未闭合"));
                 }
                 self.bump();
-                Ok(inner)
+                // 括号打断可选链的短路传播，必须保留成显式节点
+                self.node()?;
+                Ok(Expr::Group(Box::new(inner)))
             }
             Tok::LBracket => {
                 self.bump();

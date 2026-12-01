@@ -90,6 +90,12 @@ pub(crate) enum Expr {
     },
     /// 白名单全局函数调用
     GlobalCall { global: Global, args: Vec<Expr> },
+    /// 括号包裹的子表达式。
+    ///
+    /// JS 的可选链短路只在**同一条连续链**内传播；括号会打断链：
+    /// `(item?.a).length` 在 `item` 为 null 时抛 TypeError，而 `item?.a.length` 短路。
+    /// 因此括号需要显式成节点，编译后在求值期归一短路哨兵。
+    Group(Box<Expr>),
     /// `!x`
     Not(Box<Expr>),
     /// 二元运算

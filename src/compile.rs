@@ -112,6 +112,8 @@ pub(crate) enum Node {
     ParseInt(Box<Node>),
     /// `Array.isArray(x)`
     IsArray(Box<Node>),
+    /// 括号边界：求值期把内部的可选链短路哨兵归一成 `undefined`
+    Group(Box<Node>),
     /// `!x`
     Not(Box<Node>),
     /// `&&`
@@ -257,6 +259,7 @@ fn build(e: &Expr) -> Result<Node, Error> {
                 Global::IsArray => Node::IsArray(Box::new(inner)),
             }
         }
+        Expr::Group(inner) => Node::Group(Box::new(build(inner)?)),
         Expr::Not(inner) => {
             let node = build(inner)?;
             match node {

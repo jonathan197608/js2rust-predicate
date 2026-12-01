@@ -635,6 +635,15 @@ fn optional_chain_short_circuits_the_whole_tail() {
         t.eval(Json::Null, None).unwrap_err().kind(),
         ErrorKind::Runtime
     );
+
+    // 括号也打断可选链：`item?.a.length` 短路，但 `(item?.a).length` 抛 TypeError
+    let u = compile("(item?.a).length === undefined").unwrap();
+    assert_eq!(
+        u.eval(Json::Null, None).unwrap_err().kind(),
+        ErrorKind::Runtime
+    );
+    let v = compile("(item?.a) === undefined").unwrap();
+    assert!(v.eval(Json::Null, None).unwrap());
 }
 
 #[test]
