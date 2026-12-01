@@ -374,6 +374,8 @@ impl<'a> Parser<'a> {
                 "includes" => Method::Includes,
                 "indexOf" => Method::IndexOf,
                 "some" => Method::Some,
+                "startsWith" => Method::StartsWith,
+                "endsWith" => Method::EndsWith,
                 other => return Err(self.unsupported(&format!("方法 `.{other}` 不在白名单"))),
             };
             self.bump();
@@ -428,7 +430,11 @@ impl<'a> Parser<'a> {
             _ => args.push(self.expr()?),
         }
         if !matches!(self.peek(), Tok::RParen) {
-            return Err(self.unsupported("不支持多参数调用"));
+            return Err(match method {
+                Method::StartsWith => self.unsupported("`.startsWith` 只支持一个参数"),
+                Method::EndsWith => self.unsupported("`.endsWith` 只支持一个参数"),
+                _ => self.unsupported("不支持多参数调用"),
+            });
         }
         self.bump();
         Ok(args)

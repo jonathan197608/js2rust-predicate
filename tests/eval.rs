@@ -216,6 +216,69 @@ fn length_and_some() {
 }
 
 #[test]
+fn starts_with_and_ends_with() {
+    let kv = [("s", Json::Str("order-2026")), ("t", Json::Str("abc"))];
+    let row = obj(&kv);
+
+    let p = compile("item.s.startsWith('order')").unwrap();
+    assert!(p.eval(row, None).unwrap());
+
+    let p = compile("item.s.endsWith('2026')").unwrap();
+    assert!(p.eval(row, None).unwrap());
+
+    let p = compile("item.s.startsWith('2026')").unwrap();
+    assert!(!p.eval(row, None).unwrap());
+
+    // 空串：前缀/后缀都命中（与 JS 一致）
+    let p = compile("item.s.startsWith('')").unwrap();
+    assert!(p.eval(row, None).unwrap());
+    let p = compile("item.s.endsWith('')").unwrap();
+    assert!(p.eval(row, None).unwrap());
+
+    // 参数按 ToString 收：数字 2026 视作 "2026"
+    let p = compile("item.s.endsWith(2026)").unwrap();
+    assert!(p.eval(row, None).unwrap());
+
+    // 非 BMP：emoji 计两个码元，但前缀/后缀按字符边界比较，结果与 JS 相同
+    let uni = [("u", Json::Str("订单😀x"))];
+    let urow = obj(&uni);
+    let p = compile("item.u.startsWith('订单')").unwrap();
+    assert!(p.eval(urow, None).unwrap());
+    let p = compile("item.u.endsWith('😀x')").unwrap();
+    assert!(p.eval(urow, None).unwrap());
+    let p = compile("item.u.endsWith('😀')").unwrap();
+    assert!(!p.eval(urow, None).unwrap());
+
+    // 可选链：基座缺失 → undefined，不会抛错，`!` 之后为 true
+    let none: [(&str, Json<'_>); 0] = [];
+    let p = compile("!(item.missing?.startsWith('a'))").unwrap();
+    assert!(p.eval(obj(&none), None).unwrap());
+
+    // 基座不是字符串：与 `.includes` 同一套判定，记 `Type`
+    let nums = [("n", Json::Num(1.0))];
+    let nrow = obj(&nums);
+    let p = parse("item.n.startsWith('1')");
+    assert_eq!(p.eval(nrow, None).unwrap_err().kind(), ErrorKind::Type);
+
+    // 只在 `.some` 回调里使用也成立
+    let elems = [
+        obj(&[("name", Json::Str("apple"))]),
+        obj(&[("name", Json::Str("banana"))]),
+    ];
+    let arr = [("list", Json::Arr(&elems))];
+    let p = compile("item.list.some(x => x.name.startsWith('a'))").unwrap();
+    assert!(p.eval(obj(&arr), None).unwrap());
+
+    // 只支持一个参数：第二个参数在编译期就拒掉
+    let err = compile("item.s.startsWith('a', 1)").unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+}
+
+fn parse(src: &str) -> js2rust_predicate::Program {
+    compile(src).unwrap()
+}
+
+#[test]
 fn bindings_and_undefined() {
     let p = compile("const a = item.a; a !== null && a !== undefined").unwrap();
 

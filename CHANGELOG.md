@@ -27,6 +27,13 @@
 
 ### Added
 
+- **`.startsWith` / `.endsWith` 进白名单**：此前只存在于 `chain::whitelisted_method`
+  （给 js2rust 翻译期做类型检查），求值器本身不认。现在补进求值器：纯前缀/后缀比较，
+  只收一个参数（`.startsWith(x, 2)` 编译期报 `Unsupported`），参数按 ToString 收，
+  空串恒真，基座非字符串与 `.includes` 同一套判定（`Type`）。
+  差分验证：`audit strings` 16 条表达式 × 21 行 = 336 组，与 rquickjs 0.6.2 零差异
+  （覆盖空串、emoji 非 BMP、数字参数、可选链短路、`.some` 回调内调用）。
+
 - **空值合并 `??`**：新增运算符，语义严格对齐 JS —— 只在左值为 `null`/`undefined`
   时求右值；`0`/`''`/`false`/`NaN` 等 falsy 值原样保留（这正是不能拿 `||` 顶替的原因）。
   可选链短路的哨兵先归一成 `undefined` 再判空，因此 `item?.a ?? b` 在 `item` 缺失时取 `b`。

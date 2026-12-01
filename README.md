@@ -35,7 +35,7 @@ let hit: bool = program.eval(row, Some(params))?;                               
 **支持**：数字（含 `.5`/`0.`/指数）、字符串、`true`/`false`/`null`、数组字面量；
 `item`/`params`；`.name`/`?.name`/`["name"]`/`[0]`；比较 `=== !== == != > >= < <=`；
 逻辑 `&& || !`、空值合并 `??`（只在左值为 `null`/`undefined` 时取右值，`0`/`''`/`false` 原样保留；与 `&&`/`||` 同层混用必须加括号，与 JS 一致）；`const`/`let`/`var` 多语句（末条为结果）；白名单调用 `.includes`、
-`.some(c => expr)`、`.indexOf`、`Array.isArray`、`parseInt`；`.length`；仅常量片段的
+`.some(c => expr)`、`.indexOf`、`.startsWith`、`.endsWith`（后两者只收一个参数）、`Array.isArray`、`parseInt`；`.length`；仅常量片段的
 模板字面量。
 
 **不支持**（编译期 `Unsupported` + `offset`）：正则、循环、函数声明、赋值、`new`、
@@ -56,6 +56,7 @@ let hit: bool = program.eval(row, Some(params))?;                               
 | `params` 缺省 | 等价于 `{}`，不是 `undefined` |
 | `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）。数组/对象参与 `===` 恒 false（引用身份）；参与 `==` 或关系比较 → `Unsupported`（需 ToPrimitive） |
 | `.includes` / `.indexOf` | 字符串子串 / 数组 `SameValueZero`（`NaN` 命中自身、`±0` 互通）；`.indexOf` 未找到 `-1` |
+| `.startsWith` / `.endsWith` | 只对字符串基座成立；参数按 ToString 收（`2026` → `"2026"`），空串恒真；`.startsWith(x, 2)` 这类第二参数在编译期报 `Unsupported` |
 | `.some` | 回调参数遮蔽外层同名绑定；`null`/`undefined`/保留字不能作形参 |
 | `?.` | 某段基座为空 → 整链后续访问全短路成 `undefined`；键缺失只产生 `undefined`，后续段按 JS 抛错；括号 `(item?.a).length` 会打断短路 |
 | 下标 / length | 数字下标按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；对象自有 `length` 优先；`.length` 按 UTF-16 码元（emoji 计 2） |

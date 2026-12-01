@@ -41,6 +41,10 @@ pub(crate) enum Method {
     Includes,
     Some,
     IndexOf,
+    /// `.startsWith(x)`：纯前缀比较，只支持一个参数
+    StartsWith,
+    /// `.endsWith(x)`：纯后缀比较，只支持一个参数
+    EndsWith,
 }
 
 /// 白名单全局函数。

@@ -6,6 +6,7 @@
 //! cargo run -p audit --release -- extract --repo <znpt 仓库> --out audit/corpus
 //! cargo run -p audit --release -- compare --repo <znpt 仓库>
 //! cargo run -p audit --release -- nullish      # `??` 语法差分（不依赖仓库）
+//! cargo run -p audit --release -- strings      # `.startsWith`/`.endsWith` 差分
 //! ```
 //!
 //! 语料与报告都不入库（`audit/corpus/`、`audit/reports/` 已 gitignore）。
@@ -16,6 +17,7 @@ mod extract;
 mod legacy;
 mod nullish;
 mod rows;
+mod strings;
 
 use std::path::PathBuf;
 
@@ -36,12 +38,15 @@ fn main() {
         "nullish" => {
             std::process::exit(nullish::run());
         }
+        "strings" => {
+            std::process::exit(strings::run());
+        }
         "compare" => {
             let r = compare::run(&repo);
             std::process::exit(r);
         }
         other => {
-            eprintln!("未知子命令：{other}（可用：extract / compare）");
+            eprintln!("未知子命令：{other}（可用：extract / compare / nullish / strings）");
             std::process::exit(2);
         }
     }

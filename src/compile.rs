@@ -245,12 +245,14 @@ fn build(e: &Expr) -> Result<Node, Error> {
                         optional: *optional,
                     }
                 }
-                Method::Includes | Method::IndexOf => Node::Call {
-                    base: Box::new(build(base)?),
-                    method: *method,
-                    optional: *optional,
-                    arg: Box::new(build(arg)?),
-                },
+                Method::Includes | Method::IndexOf | Method::StartsWith | Method::EndsWith => {
+                    Node::Call {
+                        base: Box::new(build(base)?),
+                        method: *method,
+                        optional: *optional,
+                        arg: Box::new(build(arg)?),
+                    }
+                }
             }
         }
         Expr::GlobalCall { global, args } => {

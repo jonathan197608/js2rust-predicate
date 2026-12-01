@@ -537,6 +537,8 @@ fn call_method<'a, D: Data<'a>>(
                     Some(byte) => semantics::utf16_len(&s[..byte]) as f64,
                     None => -1.0,
                 })),
+                Method::StartsWith => Ok(Val::Bool(s.starts_with(needle.as_ref()))),
+                Method::EndsWith => Ok(Val::Bool(s.ends_with(needle.as_ref()))),
                 Method::Some => Err(type_err("`.some` 只能用于数组")),
             }
         }
@@ -559,6 +561,8 @@ fn call_method<'a, D: Data<'a>>(
                 }
                 Ok(Val::Num(-1.0))
             }
+            Method::StartsWith => Err(type_err("`.startsWith` 只能用于字符串")),
+            Method::EndsWith => Err(type_err("`.endsWith` 只能用于字符串")),
             Method::Some => Err(type_err("`.some` 走独立节点")),
         },
         Val::Undefined | Val::Null => Err(runtime("对 null/undefined 调用方法")),
