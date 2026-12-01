@@ -129,12 +129,9 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                             NullForm::LooseUndefined
                         },
                     ),
-                    // `=== void 0` / `=== void(0)` / `=== void (0)`
+                    // `=== void 0` / `=== void(0)` / `=== void (((0)))`
                     Some(Tok::Ident("void")) if strict => {
-                        let mut j = i + 2;
-                        if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::LParen)) {
-                            j += 1;
-                        }
+                        let j = skip_parens(&tokens, i + 2);
                         if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::Num(n)) if *n == 0.0) {
                             record(&mut out, t.offset, NullForm::VoidZero);
                         }
@@ -177,15 +174,12 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
             }
             // `void 0 === x`：左值侧的 void 形态
             Tok::Ident("void") => {
-                let mut j = i + 1;
-                if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::LParen)) {
-                    j += 1;
-                }
+                let mut j = skip_parens(&tokens, i + 1);
                 if !matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::Num(n)) if *n == 0.0) {
                     continue;
                 }
                 j += 1;
-                if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::RParen)) {
+                while matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::RParen)) {
                     j += 1;
                 }
                 if matches!(
@@ -261,9 +255,19 @@ pub fn check(src: &str, mode: NullMode) -> Result<Vec<Diagnostic>, Error> {
 }
 
 fn record(out: &mut Vec<NullCompare>, offset: usize, form: NullForm) {
-    if !out.iter().any(|c| c.offset == offset && c.form == form) {
+    // 一个比较运算符只产生一条判别：`void 0 === null` 会同时命中 void 分支与
+    // `=== null` 分支，只保留先记录的那条（左侧 void 形态优先）。
+    if !out.iter().any(|c| c.offset == offset) {
         out.push(NullCompare { offset, form });
     }
+}
+
+/// 跳过 `void` 操作数外任意层括号：`void(0)` / `void (((0)))` 等价。
+fn skip_parens(tokens: &[crate::lexer::Token<'_>], mut j: usize) -> usize {
+    while matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::LParen)) {
+        j += 1;
+    }
+    j
 }
 
 #[cfg(test)]
@@ -370,6 +374,33 @@ mod tests {
             "void 0 === item.a",
             "void(0) !== item.a",
         ] {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!(found[0].form(), NullForm::VoidZero, "{src}");
+        }
+    }
+
+    #[test]
+    fn one_operator_yields_one_discriminant() {
+        for src in [
+            "void 0 === null",
+            "void(0) === null",
+            "void 0 === undefined",
+        ] {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!(found[0].form(), NullForm::VoidZero, "{src}");
+        }
+        // 左值先记录者优先：`null === void 0` 保留 StrictNull
+        let found = scan("null === void 0").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].form(), NullForm::StrictNull);
+        assert_eq!(check("void 0 === null", NullMode::Merge).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn void_recognizes_nested_parentheses() {
+        for src in ["void (((0))) === item.a", "item.a === void ((0))"] {
             let found = scan(src).unwrap();
             assert_eq!(found.len(), 1, "{src}");
             assert_eq!(found[0].form(), NullForm::VoidZero, "{src}");
