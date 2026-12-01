@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### Fixed（第五轮审计 · 随机对拍）
+
+- **浮点常量集合的 `±0`**：`total_cmp` 把 `-0` 排在 `+0` 前，原先只按探针符号查一次，
+  `[-0.5, 0].includes(-0)` 静默为 false；现在两个符号都查（SameValueZero）。
+- **JS 空白集**：`char::is_whitespace` 多算 U+0085(NEL)，`"\u00851\u0085" == 1` 与
+  `parseInt` 都会错判；改为按规范枚举 WhiteSpace/LineTerminator 全集。
+- **词法/语法放行**：`01.5`/`00.5` 前导零、字符串内字面换行、缺分号的多条声明
+  原被静默接受，现按 JS 报 `Syntax`/`Unsupported`。
+- **编译期短路**：`false && [1,2][0]` 原先因右值不可编译而拒绝整条表达式；
+  现在左值已定结果时不编译右值。`${(1)}` 等括号常量插值也能折叠。
+- **`nulls` 等价形态**：`a === (null)`、`a === void 1`、`typeof a === \`undefined\``
+  原漏报；括号包裹、任意 `void` 操作数、单片段模板均已识别。`typeof a === null`
+  不再误报；`!=` 形态的诊断文案不再谎称 `===`。
+- **`chain` 去重键**：Map 值类型名未加长度前缀，可被 JSDoc 里的 `)`/`|` 注入，
+  使两条不同链同名；现统一前缀。混合值类型字典的 `E_MAP_VALUE_MIXED`
+  不再只在变量下标时触发。
+- **ToPrimitive 边界**：数组/对象参与 `==`/`!=`/关系比较原静默按 false 处理，
+  `[] == false`、`[] <= 'hello'` 与 Node 相反；改为显式 `Unsupported`。
+  `===`/`!==` 的引用身份恒 false 契约不变。
+- 2000 条随机组合表达式对 Node 对拍：1879 条零静默差异，121 条显式契约外拒绝。
+
 ### Added
 
 - 仓库骨架：`Cargo.toml`（edition 2024、MSRV 1.85、运行时零依赖、无 feature）、

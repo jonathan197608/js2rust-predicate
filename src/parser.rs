@@ -170,9 +170,12 @@ impl<'a> Parser<'a> {
         // 先占槽位，再解析取值：取值里可能出现 `.some` 回调参数，槽位顺序才不会串
         let slot = self.alloc_slot(name)?;
         let value = self.expr()?;
-        if matches!(self.peek(), Tok::Semi) {
-            self.bump();
+        // JS 要求声明以分号或 ASI 换行结束；本 crate 的词法器不保留换行信息，
+        // 因此统一要求显式分号，否则 `const a = 1 a === 1` 会被静默接受。
+        if !matches!(self.peek(), Tok::Semi) {
+            return Err(self.syntax("声明缺少 `;`"));
         }
+        self.bump();
         self.node()?;
         Ok(Some(Binding { slot, value }))
     }
@@ -800,5 +803,32 @@ mod tests {
         assert_eq!(p.slots, 2);
         assert_eq!(p.bindings.len(), 1);
         assert_eq!(p.bindings[0].slot, 0);
+    }
+
+    #[test]
+    fn declarations_require_semicolons() {
+        for src in [
+            "const a = 1 a === 1",
+            "let a = 1 a === 1",
+            "var a = 1 a === 1",
+        ] {
+            assert_eq!(kind_of(src), ErrorKind::Syntax, "{src}");
+        }
+        ok("const a = 1; a === 1");
+    }
+
+    #[test]
+    fn string_literal_cannot_span_physical_line() {
+        for src in ["'a\nb' === 'ab'", "\"a\rb\" === 'ab'"] {
+            assert_eq!(kind_of(src), ErrorKind::Syntax, "{src}");
+        }
+    }
+
+    #[test]
+    fn leading_zero_with_fraction_is_rejected() {
+        for src in ["item.a === 01.5", "item.a === 00.5"] {
+            assert_eq!(kind_of(src), ErrorKind::Unsupported, "{src}");
+        }
+        ok("item.a === 0.5");
     }
 }

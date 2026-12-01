@@ -40,7 +40,9 @@ let hit: bool = program.eval(row, Some(params))?;                               
 
 **不支持**（编译期 `Unsupported` + `offset`）：正则、循环、函数声明、赋值、`new`、
 `Date`/`Math`、`typeof`、`f?.()`、`map`/`filter`/`reduce`、白名单外方法、对象字面量、
-`instanceof`、`in`、前导零八进制（如 `0123`）、孤立代理 `\uXXXX`、除法 `/`。
+`instanceof`、`in`、前导零八进制（含 `01.5`）、孤立代理 `\uXXXX`、除法 `/`、
+字符串内字面换行、缺分号的多条声明。JS 合法但契约外的写法也会明确报错：
+`0b`/`0o` 前缀、数字分隔符 `_`、嵌套模板字面量、行尾反斜杠续接。
 
 数字支持 `.5`/`0.`/十进制/指数；字符串转义支持 `\n \r \t \b \f \0 \\ \' \" \/ \$`、
 `\xHH`、`\uXXXX`、`\u{...}` 与代理对（如 `\uD83D\uDE00`）。
@@ -52,7 +54,7 @@ let hit: bool = program.eval(row, Some(params))?;                               
 | 结果类型 | **必须布尔**；完成值是 `undefined`/数字/字符串 → `Runtime`，不做 truthiness 兜底（对齐 rquickjs `eval::<bool>`） |
 | 缺失键 | `undefined`，不等于 `null`；`undefined !== 0` 为 true，`null == undefined` 为 true |
 | `params` 缺省 | 等价于 `{}`，不是 `undefined` |
-| `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）；数组/对象参与恒 false |
+| `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）。数组/对象参与 `===` 恒 false（引用身份）；参与 `==` 或关系比较 → `Unsupported`（需 ToPrimitive） |
 | `.includes` / `.indexOf` | 字符串子串 / 数组 `SameValueZero`（`NaN` 命中自身、`±0` 互通）；`.indexOf` 未找到 `-1` |
 | `.some` | 回调参数遮蔽外层同名绑定；`null`/`undefined`/保留字不能作形参 |
 | `?.` | 某段基座为空 → 整链后续访问全短路成 `undefined`；键缺失只产生 `undefined`，后续段按 JS 抛错；括号 `(item?.a).length` 会打断短路 |

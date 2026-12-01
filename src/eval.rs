@@ -73,6 +73,12 @@ fn type_err(msg: &str) -> Error {
     Error::new(ErrorKind::Type, msg.to_string())
 }
 
+/// 是否需要 JS ToPrimitive 才能比较（数组/对象）。严格比较不走这里——
+/// `===` 对引用身份恒 false 是既有契约，与 ToPrimitive 无关。
+fn needs_to_primitive<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
+    matches!(v, Val::Arr(_) | Val::Obj(_) | Val::EmptyObj)
+}
+
 /// 把可选链短路哨兵归一成 `undefined`：只应在**消费值**的地方调用
 /// （比较、真值判断、方法参数、最终结果），链式节点之间必须原样透传。
 fn norm<'a, D: Data<'a>>(v: Val<'a, D>) -> Val<'a, D> {
@@ -292,11 +298,30 @@ fn eval_node<'a, D: Data<'a>>(
         Node::LooseEq(l, r) => {
             let lv = norm(eval_node(l, cx, slots)?);
             let rv = norm(eval_node(r, cx, slots)?);
+            // 数组/对象参与 `==` 要走 ToPrimitive（数组 join、对象 "[object Object]"）。
+            // 本 crate 的 Val::Str 只能借用，无法承载 join 出的字符串；静默按 false
+            // 处理会错判（`[] == false` 在 JS 为 true），显式报 Unsupported。
+            // 与 null/undefined 比较恒 false，无需 ToPrimitive，保持原行为。
+            if (needs_to_primitive(&lv) || needs_to_primitive(&rv))
+                && !matches!(lv, Val::Null | Val::Undefined)
+                && !matches!(rv, Val::Null | Val::Undefined)
+            {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "数组/对象参与 `==`/`!=` 需要 ToPrimitive，契约外".to_string(),
+                ));
+            }
             Ok(Val::Bool(semantics::loose_eq(&lv, &rv)))
         }
         Node::Rel { op, lhs, rhs } => {
             let lv = norm(eval_node(lhs, cx, slots)?);
             let rv = norm(eval_node(rhs, cx, slots)?);
+            if needs_to_primitive(&lv) || needs_to_primitive(&rv) {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "数组/对象参与关系比较需要 ToPrimitive，契约外".to_string(),
+                ));
+            }
             let ord = semantics::compare(&lv, &rv);
             let out = match (ord, op) {
                 (Some(o), RelOp::Lt) => o.is_lt(),

@@ -269,6 +269,18 @@ fn build(e: &Expr) -> Result<Node, Error> {
         }
         Expr::Binary { op, lhs, rhs } => {
             let l = build(lhs)?;
+            // JS 的 `&&` / `||` 会短路：左值已能定结果时右值根本不求值。
+            // 编译期也不能因为右值含契约外语法而拒绝整条表达式。
+            if let Node::Const(c) = &l {
+                let short = match op {
+                    BinOp::And => !const_truthy(c),
+                    BinOp::Or => const_truthy(c),
+                    _ => false,
+                };
+                if short {
+                    return Ok(Node::Const(c.clone()));
+                }
+            }
             let r = build(rhs)?;
             match op {
                 BinOp::And => match (&l, &r) {
@@ -320,7 +332,13 @@ fn build(e: &Expr) -> Result<Node, Error> {
         Expr::Template(parts) => {
             let mut out = String::new();
             for p in parts {
-                match build(p)? {
+                // 括号只影响可选链的短路边界，不改变常量性：`${(1)}` 与 `${1}`
+                // 在 JS 等价，折叠前要剥掉 Group 才能识别内层常量。
+                let mut node = build(p)?;
+                while let Node::Group(inner) = node {
+                    node = *inner;
+                }
+                match node {
                     Node::Const(ConstVal::Str(s)) => out.push_str(&s),
                     Node::Const(ConstVal::Num(n)) => {
                         out.push_str(&format_num(n));

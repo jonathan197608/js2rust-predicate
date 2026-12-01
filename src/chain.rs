@@ -458,6 +458,12 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
         } else {
             chain.segs[i - 1].ty
         };
+        // 混合值类型的字典是契约错误，与访问形态无关（字段/常量下标/变量键都要报）。
+        if let SegType::Map(value) = container_ty {
+            if let Some(d) = mixed_map_value(value) {
+                diagnostics.push(d.with_segment(i));
+            }
+        }
         // 负数、非整数或超出数组下标上界的常量在**数组**上恒为 undefined（4.1），
         // 整条链可直接折成常量。但 `Object.<string, T>` 字典的键是字符串：
         // `obj[-1]` / `obj[1.5]` 查的是 `"-1"` / `"1.5"`，是合法键，不能折掉。
@@ -533,11 +539,7 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
             SegKind::VarIndex { name, ty } => {
                 // 变量键只对 Map 合法（4.3），容器类型取上一段
                 match container_ty {
-                    SegType::Map(value) => {
-                        if let Some(d) = mixed_map_value(value) {
-                            diagnostics.push(d.with_segment(i));
-                        }
-                    }
+                    SegType::Map(_) => {}
                     SegType::Unknown => {}
                     _ => diagnostics.push(
                         Diagnostic::new(
@@ -742,6 +744,9 @@ fn push_type_key(out: &mut String, ty: SegType<'_>) {
         SegType::Unknown => out.push('u'),
         SegType::Map(value) => {
             out.push_str("m(");
+            // 值类型名同样要长度前缀：它来自 JSDoc，可含 `)`、`|` 等分隔符，
+            // 裸拼接能注入后面的段键，使两条不同链同键同名。
+            out.push_str(&format!("{}:", value.len()));
             out.push_str(value);
             out.push(')');
         }
@@ -1495,5 +1500,52 @@ mod tests {
         assert_eq!(p.steps()[1], Step::MapField("foo"));
         assert!(p.steps()[1].is_option());
         assert!(p.returns_option());
+    }
+
+    #[test]
+    fn map_value_name_cannot_inject_dedup_key() {
+        // JSDoc 值类型可含 `)`/`|`，裸拼接会让两条不同链撞键、同名
+        let a_segs = [seg("y)", SegType::Present, false)];
+        let b_segs: [Segment; 0] = [];
+        let a = Chain {
+            base: Base::Item,
+            base_ty: SegType::Map("x"),
+            base_nullable: false,
+            segs: &a_segs,
+        };
+        let b = Chain {
+            base: Base::Item,
+            base_ty: SegType::Map("x)|r.2:y"),
+            base_nullable: false,
+            segs: &b_segs,
+        };
+        let names = assign_names(&[a, b]).unwrap();
+        assert_ne!(names[0].fn_name(), names[1].fn_name());
+    }
+
+    #[test]
+    fn mixed_map_value_is_diagnosed_for_every_access_shape() {
+        for segs in [
+            vec![
+                seg("m", SegType::Map("string | number"), false),
+                seg("foo", SegType::Present, false),
+            ],
+            vec![
+                seg("m", SegType::Map("string | number"), false),
+                Segment::const_index(0.0, SegType::Present, false),
+            ],
+            vec![
+                seg("m", SegType::Map("string | number"), false),
+                Segment::var_index("k", IndexTy::I64, SegType::Present, false),
+            ],
+        ] {
+            let p = plan(&Chain::item(&segs));
+            assert!(
+                p.diagnostics()
+                    .iter()
+                    .any(|d| d.code() == Code::MapValueMixed),
+                "{segs:?}"
+            );
+        }
     }
 }

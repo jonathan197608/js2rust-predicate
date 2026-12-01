@@ -139,7 +139,9 @@ impl ConstSet {
                 // 集合按 `total_cmp` 排序，而 `includes` 用的是 SameValueZero：
                 // `±0` 必须互通，`NaN` 命中自身（`total_cmp` 已保证后者）
                 let hit = |k: f64| set.binary_search_by(|item| item.total_cmp(&k)).is_ok();
-                hit(n) || (n == 0.0 && hit(-0.0))
+                // `total_cmp` 把 -0 排在 +0 前，因此探针为 -0、集合含 +0 时
+                // `hit(-0)`  miss；两个符号都要试（SameValueZero 要求 ±0 互通）。
+                hit(n) || (n == 0.0 && (hit(0.0) || hit(-0.0)))
             }
             _ => false,
         }
@@ -210,5 +212,17 @@ mod tests {
         let set = ConstSet::from_ints(vec![9_007_199_254_740_993]);
         // 2^53 + 1 在 f64 上会被舍入成 2^53，整数比较不会误判
         assert!(!set.contains(Probe::Num(9_007_199_254_740_993.0)));
+    }
+
+    #[test]
+    fn signed_zero_is_same_value() {
+        // SameValueZero：`±0` 必须互通。total_cmp 把 -0 排在 +0 前，
+        // 只试探针符号的写法会让集合含 +0、探针 -0 时漏报。
+        let pos = ConstSet::from_nums(vec![1.5, 0.0]);
+        assert!(pos.contains(Probe::Num(-0.0)));
+        assert!(pos.contains(Probe::Num(0.0)));
+        let neg = ConstSet::from_nums(vec![1.5, -0.0]);
+        assert!(neg.contains(Probe::Num(0.0)));
+        assert!(neg.contains(Probe::Num(-0.0)));
     }
 }

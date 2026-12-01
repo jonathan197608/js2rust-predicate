@@ -702,3 +702,66 @@ fn template_interpolation_ignores_comment_braces() {
     let q = compile("`${ // } \n 3}` === '3'").unwrap();
     assert!(q.eval(Json::Null, None).unwrap());
 }
+
+#[test]
+fn float_includes_treats_signed_zero_as_same_value() {
+    // JS `[-0.5, 0].includes(-0)` 为 true（SameValueZero）
+    let p = compile("[-0.5, 0].includes(item.x)").unwrap();
+    let neg = [("x", Json::Num(-0.0))];
+    assert!(p.eval(obj(&neg), None).unwrap());
+    let q = compile("[-0.5, -0].includes(item.x)").unwrap();
+    let pos = [("x", Json::Num(0.0))];
+    assert!(q.eval(obj(&pos), None).unwrap());
+}
+
+#[test]
+fn js_whitespace_excludes_nel() {
+    // U+0085(NEL) 不是 JS WhiteSpace；U+00A0(NBSP) 是
+    let q = compile("item == 1").unwrap();
+    assert!(!q.eval(Json::Str("\u{85}1\u{85}"), None).unwrap());
+    assert!(q.eval(Json::Str("\u{a0}1\u{a0}"), None).unwrap());
+    let r = compile("parseInt(item) === 1").unwrap();
+    assert!(!r.eval(Json::Str("\u{85}1"), None).unwrap());
+    assert!(r.eval(Json::Str("\u{a0}1"), None).unwrap());
+}
+
+#[test]
+fn short_circuit_skips_unsupported_rhs_at_compile_time() {
+    // JS 短路后右值不求值；右值含契约外语法不应拖累整条表达式
+    let p = compile("false && [1,2][0]").unwrap();
+    assert!(!p.eval(Json::Null, None).unwrap());
+    let q = compile("true || [1,2][0]").unwrap();
+    assert!(q.eval(Json::Null, None).unwrap());
+}
+
+#[test]
+fn template_constant_folding_strips_parentheses() {
+    // `${(1)}` 与 `${1}` 在 JS 等价，括号不改变常量性
+    let p = compile("`${(1)}` === '1'").unwrap();
+    assert!(p.eval(Json::Null, None).unwrap());
+    let q = compile("`${((1))}` === '1'").unwrap();
+    assert!(q.eval(Json::Null, None).unwrap());
+}
+
+#[test]
+fn to_primitive_comparisons_are_explicitly_unsupported() {
+    // JS `[] <= 'hello'` 为 true（[] → ""），crate 不能静默按 false 处理
+    let items = [Json::Num(1.0), Json::Num(2.0)];
+    let kv = [("arr", Json::Arr(&items))];
+    let p = compile("item.arr <= 'hello'").unwrap();
+    assert_eq!(
+        p.eval(obj(&kv), None).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    // `[] == false` 在 JS 为 true，同样不能静默为 false
+    let empty: [Json; 0] = [];
+    let kv_empty = [("arr", Json::Arr(&empty))];
+    let q = compile("item.arr == false").unwrap();
+    assert_eq!(
+        q.eval(obj(&kv_empty), None).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    // 严格比较不受影响：引用身份恒 false 仍是既有契约
+    let r = compile("item.arr === 'x'").unwrap();
+    assert!(!r.eval(obj(&kv), None).unwrap());
+}

@@ -18,7 +18,7 @@
 
 use crate::chain::{Code, Diagnostic};
 use crate::error::{Error, ErrorKind};
-use crate::lexer::{Lexer, Op, Tok};
+use crate::lexer::{Lexer, Op, Seg, Tok};
 
 /// 空值判别的形态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -111,11 +111,18 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
             Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3) | Tok::Op(Op::Eq2) | Tok::Op(Op::Ne2) => {
                 // 比较链 `a === null === undefined` 的第二个 `===` 比较的是布尔结果，
                 // 不是空值判别：左操作数本身就是上一条比较的右操作数时跳过。
-                if is_comparison_rhs(&tokens, i - 1) {
+                if i > 0 && is_comparison_rhs(&tokens, i - 1) {
                     continue;
                 }
                 let strict = matches!(tok, Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3));
-                match tokens.get(i + 1).map(|t| &t.tok) {
+                // `typeof` 的结果恒为字符串，与 null/undefined 比较不判别；
+                // 这类比较由下面的 typeof 分支负责。
+                if lhs_is_typeof(&tokens, i) {
+                    continue;
+                }
+                // 括号不影响等价性：`a === (null)` 与 `a === null` 同一判别。
+                let r = skip_parens(&tokens, i + 1);
+                match tokens.get(r).map(|t| &t.tok) {
                     Some(Tok::Ident("null")) => record(
                         &mut out,
                         t.offset,
@@ -134,31 +141,35 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                             NullForm::LooseUndefined
                         },
                     ),
-                    // `=== void 0` / `=== void(0)` / `=== void (((0)))`
-                    Some(Tok::Ident("void")) if strict => {
-                        let j = skip_parens(&tokens, i + 2);
-                        if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::Num(n)) if *n == 0.0) {
-                            record(&mut out, t.offset, NullForm::VoidZero);
-                        }
+                    // `void <任意表达式>` 恒为 undefined，不限于 `void 0`
+                    Some(Tok::Ident("void")) if strict && is_void_operand(&tokens, r + 1) => {
+                        record(&mut out, t.offset, NullForm::VoidZero);
                     }
                     _ => {}
                 }
             }
-            // `null === x` / `void 0 === x` 这类左值写法；字段名叫 `null`/`undefined`
-            // 不算判别（`item.undefined === null` 里 `undefined` 是属性名）
+            // `null === x` / `(undefined) === x` 这类左值写法；字段名叫
+            // `null`/`undefined` 不算判别（`item.undefined === null` 里是属性名）
             Tok::Ident("null") | Tok::Ident("undefined") => {
                 let prev = i.checked_sub(1).and_then(|j| tokens.get(j)).map(|t| &t.tok);
                 // 属性名（`item.undefined`）不是判别；也不是前一个比较的右操作数
                 // （`a == null === b` 里的 `null` 已被 `==` 记过，`===` 是布尔比较）
+                // 括号包裹的右操作数（`a === (null)`）由比较符分支负责，不要双记。
                 if matches!(
                     prev,
                     Some(Tok::Dot | Tok::OptDot | Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2))
-                ) {
+                ) || is_compare_operand(&tokens, i)
+                {
                     continue;
                 }
                 let is_null = matches!(tok, Tok::Ident("null"));
-                let offset = tokens.get(i + 1).map_or(t.offset, |n| n.offset);
-                match tokens.get(i + 1).map(|t| &t.tok) {
+                // 跳过右值侧的闭合括号：`(null) === a` 的 `===` 在 RParen 之后
+                let mut k = i + 1;
+                while matches!(tokens.get(k).map(|t| &t.tok), Some(Tok::RParen)) {
+                    k += 1;
+                }
+                let offset = tokens.get(k).map_or(t.offset, |n| n.offset);
+                match tokens.get(k).map(|t| &t.tok) {
                     Some(Tok::Op(Op::Eq3)) | Some(Tok::Op(Op::Ne3)) => record(
                         &mut out,
                         offset,
@@ -180,13 +191,13 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                     _ => {}
                 }
             }
-            // `void 0 === x`：左值侧的 void 形态
+            // `void 0 === x`：左值侧的 void 形态（`void (1+2)` 等任意操作数同样恒 undefined）
             Tok::Ident("void") => {
-                let mut j = skip_parens(&tokens, i + 1);
-                if !matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::Num(n)) if *n == 0.0) {
+                let operand = skip_parens(&tokens, i + 1);
+                if !is_void_operand(&tokens, operand) {
                     continue;
                 }
-                j += 1;
+                let mut j = operand + 1;
                 while matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::RParen)) {
                     j += 1;
                 }
@@ -211,11 +222,7 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                         Tok::LParen | Tok::LBracket => depth += 1,
                         Tok::RParen | Tok::RBracket => depth = (depth - 1).max(0),
                         Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2) if depth == 0 => {
-                            let is_undefined = matches!(
-                                tokens.get(i + k + 1).map(|t| &t.tok),
-                                Some(Tok::Str(s)) if s.as_ref() == "undefined"
-                            );
-                            if is_undefined {
+                            if is_undefined_rhs(&tokens, i + k + 1) {
                                 record(&mut out, t.offset, NullForm::TypeofUndefined);
                             }
                             break;
@@ -250,8 +257,14 @@ pub fn check(src: &str, mode: NullMode) -> Result<Vec<Diagnostic>, Error> {
                 Diagnostic::new(
                     Code::NullStrict,
                     format!(
-                        "`{}` 是严格空值判别，合并模型下 undefined 与 null 无法区分",
-                        c.form().as_str()
+                        "严格空值判别（{}），合并模型下 undefined 与 null 无法区分",
+                        match c.form() {
+                            NullForm::StrictNull => "null",
+                            NullForm::StrictUndefined => "undefined",
+                            NullForm::VoidZero => "void 0",
+                            NullForm::TypeofUndefined => "typeof … 判 undefined",
+                            _ => "",
+                        }
                     ),
                 )
                 .with_offset(c.offset())
@@ -283,6 +296,26 @@ fn skip_parens(tokens: &[crate::lexer::Token<'_>], mut j: usize) -> usize {
 /// 比较链 `a === null === b` 中，第二个 `===` 的左操作数 `null` 正是上一条比较的右值，
 /// 此时整条链的值已经是布尔，第二个比较不构成空值判别。
 fn is_comparison_rhs(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
+    // `a === (null) === b`：第二个比较符左侧是闭合括号，先跳到匹配的左括号，
+    // 看它前面是否就是比较符——是则第二个比较是布尔比较，不构成空值判别。
+    if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::RParen)) {
+        let mut k = j;
+        let mut depth = 0i32;
+        while k > 0 {
+            k -= 1;
+            match &tokens[k].tok {
+                Tok::RParen => depth += 1,
+                Tok::LParen if depth == 0 => break,
+                Tok::LParen => depth -= 1,
+                _ => {}
+            }
+        }
+        return k > 0
+            && matches!(
+                tokens.get(k - 1).map(|t| &t.tok),
+                Some(Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2))
+            );
+    }
     matches!(
         tokens.get(j).map(|t| &t.tok),
         Some(Tok::Ident("null" | "undefined" | "true" | "false") | Tok::Num(_) | Tok::Str(_))
@@ -290,6 +323,72 @@ fn is_comparison_rhs(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
         j.checked_sub(1).and_then(|k| tokens.get(k)).map(|t| &t.tok),
         Some(Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2))
     )
+}
+
+/// `tokens[j]` 处的 `null`/`undefined` 是否紧邻某个比较符的右操作数
+/// （允许隔着左括号：`a === (null)` 里的 `null` 由比较符分支负责记录）。
+fn is_compare_operand(tokens: &[crate::lexer::Token<'_>], mut j: usize) -> bool {
+    while j > 0 && matches!(tokens.get(j - 1).map(|t| &t.tok), Some(Tok::LParen)) {
+        j -= 1;
+    }
+    j > 0
+        && matches!(
+            tokens.get(j - 1).map(|t| &t.tok),
+            Some(Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2))
+        )
+}
+
+/// 比较符左侧是否以 `typeof` 开头（其结果恒为字符串，与 null/undefined 比较不判别）。
+fn lhs_is_typeof(tokens: &[crate::lexer::Token<'_>], i: usize) -> bool {
+    let mut j = i;
+    let mut depth = 0i32;
+    while j > 0 {
+        j -= 1;
+        match &tokens[j].tok {
+            Tok::Ident("typeof") => return true,
+            Tok::RParen | Tok::RBracket => depth += 1,
+            Tok::LParen | Tok::LBracket => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            Tok::Comma | Tok::Semi | Tok::Op(Op::AndAnd | Op::OrOr | Op::Assign) if depth == 0 => {
+                break;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `void` 后面是否有操作数。`void <任意表达式>` 恒为 undefined，不限于 `void 0`。
+fn is_void_operand(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
+    !matches!(
+        tokens.get(j).map(|t| &t.tok),
+        None | Some(
+            Tok::Eof
+                | Tok::Semi
+                | Tok::Comma
+                | Tok::RParen
+                | Tok::RBracket
+                | Tok::Op(
+                    Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2 | Op::AndAnd | Op::OrOr | Op::Assign
+                )
+        )
+    )
+}
+
+/// RHS 是否是 `"undefined"` 的等价形态：字符串字面量、单字面片段模板、
+/// 或括号包裹的上述形态。
+fn is_undefined_rhs(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
+    match tokens.get(skip_parens(tokens, j)).map(|t| &t.tok) {
+        Some(Tok::Str(s)) => s.as_ref() == "undefined",
+        Some(Tok::Tpl(segs)) => {
+            matches!(segs.as_slice(), [Seg::Lit(s)] if s.as_ref() == "undefined")
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -483,11 +582,64 @@ mod tests {
             ("a == null === b", NullForm::LooseNull),
             ("a === null === b", NullForm::StrictNull),
             ("a === null === undefined", NullForm::StrictNull),
+            // 括号包裹的比较右操作数仍是上一条比较的右值
+            ("a === (null) === undefined", NullForm::StrictNull),
         ];
         for (src, expected) in cases {
             let found = scan(src).unwrap();
             assert_eq!(found.len(), 1, "{src}: {found:?}");
             assert_eq!(found[0].form(), expected, "{src}");
         }
+    }
+
+    #[test]
+    fn parenthesized_null_operands_are_recognized_once() {
+        let cases = [
+            ("a === (null)", NullForm::StrictNull),
+            ("a !== ((undefined))", NullForm::StrictUndefined),
+            ("(null) === a", NullForm::StrictNull),
+            ("a === (void 0)", NullForm::VoidZero),
+        ];
+        for (src, expected) in cases {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}: {found:?}");
+            assert_eq!(found[0].form(), expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn void_of_any_expression_is_undefined() {
+        for src in ["a === void 1", "a === void -0", "void 1 === a"] {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!(found[0].form(), NullForm::VoidZero, "{src}");
+        }
+    }
+
+    #[test]
+    fn typeof_undefined_accepts_template_and_parenthesized_string() {
+        for src in [
+            "typeof a === 'undefined'",
+            "typeof a === `undefined`",
+            "typeof a === ('undefined')",
+        ] {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!(found[0].form(), NullForm::TypeofUndefined, "{src}");
+        }
+    }
+
+    #[test]
+    fn typeof_result_is_never_null() {
+        for src in ["typeof a === null", "typeof a !== null"] {
+            assert!(scan(src).unwrap().is_empty(), "{src}");
+        }
+    }
+
+    #[test]
+    fn diagnostic_text_does_not_assume_specific_operator() {
+        let d = check("a !== null", NullMode::Merge).unwrap();
+        assert_eq!(d.len(), 1);
+        assert!(!d[0].to_string().contains("`=== null`"));
     }
 }

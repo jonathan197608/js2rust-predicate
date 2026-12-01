@@ -280,11 +280,9 @@ impl<'a> Lexer<'a> {
         }
         // sloppy mode 的前导零字面量是 legacy octal（`0123` → 83）。静默当十进制
         // 会给出错误结果；显式拒绝，让调用方看到契约边界。
-        // `0` 单独出现、以及 `0.` / `0e` 不是 legacy octal。
-        if self.peek_byte() == Some(b'0')
-            && matches!(self.peek_at(1), Some(b'0'..=b'7'))
-            && !matches!(self.peek_at(2), Some(b'.') | Some(b'e') | Some(b'E'))
-        {
+        // `0` 单独出现、以及 `0.` / `0e` 不是 legacy octal；但 `01.5` / `00.5`
+        // 是（第二个字符就是数字，无论后面有没有小数点），不能豁免。
+        if self.peek_byte() == Some(b'0') && matches!(self.peek_at(1), Some(b'0'..=b'9')) {
             return Err(Self::err(
                 ErrorKind::Unsupported,
                 start,
@@ -336,6 +334,15 @@ impl<'a> Lexer<'a> {
             if b == quote {
                 self.pos += 1;
                 break;
+            }
+            // JS 字符串不能跨物理行（外加反斜杠的行续接除外，那在下面的
+            // 转义分支里跳过）。字面换行必须报 Syntax，不能静默收进字符串。
+            if b == b'\n' || b == b'\r' {
+                return Err(Self::err(
+                    ErrorKind::Syntax,
+                    start,
+                    "字符串内不允许字面换行",
+                ));
             }
             if b == b'\\' {
                 escaped = true;

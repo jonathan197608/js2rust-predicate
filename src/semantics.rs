@@ -113,10 +113,24 @@ pub(crate) fn to_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<f64> {
     }
 }
 
-/// JS 空白：`WhiteSpace`/`LineTerminator` 的常见集合（`char::is_whitespace` 之外
-/// 还有 BOM）。
+/// ECMAScript `WhiteSpace` + `LineTerminator` 全集。
+///
+/// 不能用 `char::is_whitespace`：它多算了 U+0085(NEL)，JS 不把它当空白
+/// （`"\\u00851" == 1` 为 false）。按规范逐个列出 Zs/制表/换行/BOM。
 fn is_js_space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}'
+    matches!(
+        c,
+        '\u{0009}' | '\u{000b}' | '\u{000c}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+                | '\u{000a}'
+                | '\u{000d}'
+                | '\u{2028}'
+                | '\u{2029}'
+    )
 }
 
 /// JS `Number(string)`：去首尾空白、空串为 0、`0x`/`0o`/`0b` 前缀、`Infinity`。
