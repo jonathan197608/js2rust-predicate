@@ -255,3 +255,22 @@ fn nullable_and_plain_map_get_distinct_names() {
         chain::assign_names(&[Chain::item(&plain), Chain::item(&nullable)]).expect("命名不冲突");
     assert_ne!(names[0].fn_name(), names[1].fn_name());
 }
+
+#[test]
+fn js_path_escapes_field_names_that_could_inject_doc_comments() {
+    let segs = [
+        seg("a\nfn injected() {}", SegType::Present, false),
+        Segment::var_index(
+            "k\rprintln!(\"pwned\")",
+            IndexTy::I64,
+            SegType::Present,
+            false,
+        ),
+    ];
+    let names = chain::assign_names(&[Chain::item(&segs)]).unwrap();
+    let path = names[0].js_path();
+    assert!(!path.contains('\n'), "{path:?}");
+    assert!(!path.contains('\r'), "{path:?}");
+    assert!(path.contains("\\nfn injected() {}"), "{path:?}");
+    assert!(path.contains("\\rprintln!"), "{path:?}");
+}

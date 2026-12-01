@@ -2,6 +2,26 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.3] - 2026-12-01
+
+### Fixed（第八轮审计 · 资源耗尽与注入）
+
+- **字符串下标越界泄漏（上轮修复遗漏）**：数字下标分支已按 `d.len()` 裁剪，但
+  `item["18446744073709551615"]` 走 `canonical_index` 用 `usize::parse`，能把
+  `usize::MAX` 直接交给 `Data::at`，严格适配器实测 panic。现在字符串分支同样
+  按 `d.len()` 裁剪。新增 `huge_string_array_index_never_reaches_adapter` 回归。
+- **空值扫描 O(n²) CPU DoS**：`nulls::scan` 不受 `compile` 的 1024 节点预算约束，
+  且有三处平方放大——每个 `typeof` 回头重扫前缀算括号深度、同一无边界区间内多个
+  `typeof` 各自扫到区间末尾、`record` 对结果线性去重。Release 实测 88 KiB 输入
+  307 ms 且随规模平方增长（外推 1 MB 需数十秒）。现在前缀深度一次预计算、
+  `typeof` 遇到下一个 `typeof` 截断、去重改 `HashSet`；另修 `lhs_is_typeof`
+  遇比较符截断。同规模实测 0.44 ms，代码线性。新增复杂度回归测试（4000 段，
+  宽松 2 s 阈值）与语义测试（截断不漏真实判别）。
+- **生成文档注释的代码注入**：`Segment::field` / `var_index` 是公开 API，名字可为
+  任意字符串；`render_path` 原样拼进 `js_path`，调用方写进 `/// js:` 行注释时，
+  含换行的字段名会注入新代码行。现在转义换行/回车/制表符/控制字符为可见序列。
+  新增 `js_path_escapes_field_names_that_could_inject_doc_comments` 回归。
+
 ## [0.1.2] - 2026-12-01
 
 ### Fixed（第七轮审计 · panic 与 fail-open）

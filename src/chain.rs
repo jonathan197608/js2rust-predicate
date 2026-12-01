@@ -608,14 +608,14 @@ fn render_path_opt(chain: &Chain<'_>, idx: usize) -> String {
 }
 
 fn render_path_inner(chain: &Chain<'_>, force_optional: Option<usize>) -> String {
-    let mut out = String::from(chain.base.name());
+    let mut out = escape_doc(chain.base.name());
     for (i, seg) in chain.segs.iter().enumerate() {
         let optional = seg.optional || force_optional == Some(i);
         let dot = if optional { "?." } else { "." };
         match seg.kind {
             SegKind::Field(name) => {
                 out.push_str(dot);
-                out.push_str(name);
+                out.push_str(&escape_doc(name));
             }
             SegKind::ConstIndex(k) => {
                 let bracket = if optional { "?.[" } else { "[" };
@@ -625,8 +625,28 @@ fn render_path_inner(chain: &Chain<'_>, force_optional: Option<usize>) -> String
             }
             SegKind::VarIndex { name, .. } => {
                 let bracket = if optional { "?.[" } else { "[" };
-                out.push_str(&format!("{bracket}{name}]"));
+                out.push_str(&format!("{bracket}{}]", escape_doc(name)));
             }
+        }
+    }
+    out
+}
+
+/// 字段名来自 `Segment::field` / `Segment::var_index` 的公开入参，可能是任意
+/// 字符串（含换行、控制字符）。`js_path` 会被调用方写进生成文件的 `/// js:`
+/// 行注释，不转义就能注入新的代码行。这里统一折成可见转义序列。
+fn escape_doc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+            c => out.push(c),
         }
     }
     out

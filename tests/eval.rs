@@ -976,3 +976,20 @@ fn huge_array_index_never_reaches_adapter() {
     let p = compile("item[0] !== undefined").unwrap();
     assert!(p.eval(row, None).unwrap());
 }
+
+#[test]
+fn huge_string_array_index_never_reaches_adapter() {
+    let items = [Json::Num(1.0)];
+    let row = StrictIndex { items: &items };
+    for src in [
+        "item[\"18446744073709551615\"] === undefined",
+        "item[\"999999999999999999999999999999\"] === undefined",
+        "item[\"1\"] === undefined",
+        "item[\"01\"] === undefined",
+    ] {
+        let p = compile(src).unwrap();
+        assert!(p.eval(row, None).unwrap(), "{src}");
+    }
+    let p = compile("item[\"0\"] !== undefined").unwrap();
+    assert!(p.eval(row, None).unwrap());
+}

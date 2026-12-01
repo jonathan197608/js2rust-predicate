@@ -434,9 +434,12 @@ fn index_into<'a, D: Data<'a>>(
             if s == "length" {
                 return Ok(Val::Num(d.len() as f64));
             }
+            // 与数字下标分支同样要按 `d.len()` 裁剪：`canonical_index` 接受
+            // `"18446744073709551615"`（= usize::MAX），裸传给外部 `Data::at`
+            // 会在用 `vec[i]` 的适配器上 panic。
             match canonical_index(s) {
-                Some(k) => Ok(d.at(k).map_or(Val::Undefined, val_of)),
-                None => Ok(Val::Undefined),
+                Some(k) if k < d.len() => Ok(d.at(k).map_or(Val::Undefined, val_of)),
+                _ => Ok(Val::Undefined),
             }
         }
         // 字符串下标同样走 ToPropertyKey：规范数字串按 UTF-16 码元取字符

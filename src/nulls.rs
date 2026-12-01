@@ -16,6 +16,8 @@
 //! check(src, NullMode::Merge) -> Vec<Diagnostic>   // 合并模式下严格判别即 E_NULL_STRICT
 //! ```
 
+use std::collections::HashSet;
+
 use crate::chain::{Code, Diagnostic};
 use crate::error::{Error, ErrorKind};
 use crate::lexer::{Lexer, Op, Seg, Tok};
@@ -105,6 +107,19 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
         );
     }
     let mut out: Vec<NullCompare> = Vec::new();
+    let mut seen: HashSet<usize> = HashSet::new();
+    // 前缀括号深度：原先每个 typeof 都回头重扫 `tokens[..i]`，在
+    // `typeof a; `.repeat(N) 上是 O(N²)。一次预计算后 O(1) 取用。
+    let mut prefix_depth: Vec<i32> = Vec::with_capacity(tokens.len());
+    let mut depth_before = 0i32;
+    for t in &tokens {
+        prefix_depth.push(depth_before);
+        match t.tok {
+            Tok::LParen | Tok::LBracket => depth_before += 1,
+            Tok::RParen | Tok::RBracket => depth_before = (depth_before - 1).max(0),
+            _ => {}
+        }
+    }
 
     for (i, t) in tokens.iter().enumerate() {
         let tok = &t.tok;
@@ -126,6 +141,7 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                 match tokens.get(r).map(|t| &t.tok) {
                     Some(Tok::Ident("null")) => record(
                         &mut out,
+                        &mut seen,
                         t.offset,
                         if strict {
                             NullForm::StrictNull
@@ -135,6 +151,7 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                     ),
                     Some(Tok::Ident("undefined")) => record(
                         &mut out,
+                        &mut seen,
                         t.offset,
                         if strict {
                             NullForm::StrictUndefined
@@ -147,6 +164,7 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                     // 否则调用方在 distinct 模式下会漏掉这一处（无从得知它存在）。
                     Some(Tok::Ident("void")) if is_void_operand(&tokens, r + 1) => record(
                         &mut out,
+                        &mut seen,
                         t.offset,
                         if strict {
                             NullForm::VoidZero
@@ -181,6 +199,7 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                 match tokens.get(k).map(|t| &t.tok) {
                     Some(Tok::Op(Op::Eq3)) | Some(Tok::Op(Op::Ne3)) => record(
                         &mut out,
+                        &mut seen,
                         offset,
                         if is_null {
                             NullForm::StrictNull
@@ -190,6 +209,7 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                     ),
                     Some(Tok::Op(Op::Eq2)) | Some(Tok::Op(Op::Ne2)) => record(
                         &mut out,
+                        &mut seen,
                         offset,
                         if is_null {
                             NullForm::LooseNull
@@ -216,7 +236,7 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                     Some(Tok::Op(Op::Eq2 | Op::Ne2)) => NullForm::LooseUndefined,
                     _ => continue,
                 };
-                record(&mut out, tokens[j].offset, form);
+                record(&mut out, &mut seen, tokens[j].offset, form);
             }
             // `typeof x === "undefined"`：往后找同层级的比较符。typeof 结果恒为字符串，
             // `==`/`!=` 与 `===`/`!==` 语义等价，一并识别。
@@ -226,23 +246,20 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                 // `typeof (a === 'undefined')` 里的 `===` 属于操作数内部，不能认。
                 // 起始深度要算上 typeof **之前**尚未闭合的左括号：`(typeof a ?? b)
                 // === 'undefined'` 里的 `??` 位于 depth=1，不能当成最外层边界。
-                let mut depth = 0i32;
-                for prev in &tokens[..i] {
-                    match prev.tok {
-                        Tok::LParen | Tok::LBracket => depth += 1,
-                        Tok::RParen | Tok::RBracket => depth = (depth - 1).max(0),
-                        _ => {}
-                    }
-                }
+                let mut depth = prefix_depth[i];
                 // 长度由词法器决定，不设固定窗口（长成员链不能漏判）。
                 for k in 1..tokens.len().saturating_sub(i) {
                     let t = &tokens[i + k];
                     match t.tok {
+                        // 同一个无边界区间里出现多个 typeof 时，若每个都扫到区间
+                        // 末尾，`typeof a + `.repeat(N) 会退化成 O(N²)（88 KiB 实测
+                        // 308 ms）。后一个 typeof 的结果与前一个的比较无关，截断。
+                        Tok::Ident("typeof") => break,
                         Tok::LParen | Tok::LBracket => depth += 1,
                         Tok::RParen | Tok::RBracket => depth = (depth - 1).max(0),
                         Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2) if depth == 0 => {
                             if is_undefined_rhs(&tokens, i + k + 1) {
-                                record(&mut out, t.offset, NullForm::TypeofUndefined);
+                                record(&mut out, &mut seen, t.offset, NullForm::TypeofUndefined);
                             }
                             break;
                         }
@@ -298,10 +315,11 @@ pub fn check(src: &str, mode: NullMode) -> Result<Vec<Diagnostic>, Error> {
     Ok(out)
 }
 
-fn record(out: &mut Vec<NullCompare>, offset: usize, form: NullForm) {
+fn record(out: &mut Vec<NullCompare>, seen: &mut HashSet<usize>, offset: usize, form: NullForm) {
     // 一个比较运算符只产生一条判别：`void 0 === null` 会同时命中 void 分支与
     // `=== null` 分支，只保留先记录的那条（左侧 void 形态优先）。
-    if !out.iter().any(|c| c.offset == offset) {
+    // 用 HashSet 去重：原先对 out 线性扫描，在 `a === null; `.repeat(N) 上是 O(N²)。
+    if seen.insert(offset) {
         out.push(NullCompare { offset, form });
     }
 }
@@ -376,6 +394,9 @@ fn lhs_is_typeof(tokens: &[crate::lexer::Token<'_>], i: usize) -> bool {
                 }
                 depth -= 1;
             }
+            // 比较链 `a === b === null`：第二个比较符左侧已经是布尔结果，
+            // 不可能由 typeof 判别；截断同时避免长链回头扫成 O(N²)。
+            Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2) if depth == 0 => break,
             Tok::Comma | Tok::Semi | Tok::Op(Op::AndAnd | Op::OrOr | Op::Nullish | Op::Assign)
                 if depth == 0 =>
             {
@@ -722,6 +743,51 @@ mod tests {
         for src in ["typeof a === null", "typeof a !== null"] {
             assert!(scan(src).unwrap().is_empty(), "{src}");
         }
+    }
+
+    #[test]
+    fn long_inputs_scan_in_linear_time() {
+        // 曾经每个 typeof 回头重扫前缀、往后扫到区间末尾，且 record 对结果线性
+        // 去重；`typeof a + ` * 4000 在 release 下要 90 ms 且随规模平方增长。
+        // 这里用宽松阈值钉住复杂度回归（O(n) 实际 < 5 ms，O(n²) > 90 ms）。
+        let cases = [
+            "typeof a; ".repeat(4000),
+            "typeof a + ".repeat(4000),
+            "a === null; ".repeat(4000),
+            "a === ".repeat(4000),
+        ];
+        for src in cases {
+            let start = std::time::Instant::now();
+            let r = scan(&src).unwrap();
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed.as_secs() < 2,
+                "扫描退化：{} bytes 用时 {elapsed:?}",
+                src.len()
+            );
+            assert_eq!(
+                r.len(),
+                if src.starts_with("a === null") {
+                    4000
+                } else {
+                    0
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn typeof_boundary_truncation_does_not_miss_real_checks() {
+        // 新增的「遇到下一个 typeof 截断」只能阻止跨 typeof 的误判，
+        // 不能漏掉每个 typeof 各自紧邻的比较。
+        let found = scan("typeof a === 'undefined' && typeof b === 'undefined'").unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|c| c.form() == NullForm::TypeofUndefined));
+        // 拼接里 `typeof b === 'undefined'` 本身是真实判别，仍要报（且只报这一条）
+        assert_eq!(
+            scan("typeof a + typeof b === 'undefined'").unwrap().len(),
+            1
+        );
     }
 
     #[test]
