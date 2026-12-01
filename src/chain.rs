@@ -366,11 +366,14 @@ impl fmt::Display for Diagnostic {
 /// 记账即可（见 `examples/chain_check.rs`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step<'s> {
-    /// 非空字段：`self.name`；容器是 `Map` 时退化成字符串键取键（`m.get("name")`），
-    /// 因为 `["name"]` 这种静态键在建模时已折叠成同一形态
+    /// 非空字段：`self.name`。容器是 `Map` 时改用 [`Step::MapField`]。
     Field(&'s str),
     /// 可空字段：`self.name.as_ref()`，取到 `Option<&T>`
     OptField(&'s str),
+    /// `Map` 容器上的静态键：`m.get("name")`，恒为 `Option<&T>`。
+    /// `Step::Field` 文档旧称"Map 上退化成 `m.get`"却仍报 `is_option() == false`，
+    /// 与 `Index`/`VarIndex` 的 Option 语义冲突；单独成一步消除歧义。
+    MapField(&'s str),
     /// 常量下标：`self.arr.get(k)`，取到 `Option<&T>`；
     /// 容器是 `Map` 时按十进制字符串取键（`m["0"]`），由 codegen 按自身类型表决定
     Index(usize),
@@ -471,6 +474,10 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
                             .with_segment(i)
                             .with_suggestion(format!("把 `[{k}]` 改成 `[\"{k}\"]`")),
                         );
+                        // 不能生成 `Step::Index(k as usize)`：`-1 as usize` 会取到 0、
+                        // `1e300 as usize` 饱和成 usize::MAX，都是指向另一个键的错误指令。
+                        // 这是阻断级诊断，截断 steps 让忽略诊断的调用方也拿不到错误计划。
+                        break;
                     }
                 }
                 _ => {
@@ -509,7 +516,11 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
 
         match seg.kind {
             SegKind::Field(name) => {
-                if seg.ty.is_nullable() {
+                if matches!(container_ty, SegType::Map(_)) {
+                    // `m.get("name")` 恒为 Option，与同容器上的 ConstIndex/VarIndex 一致
+                    steps.push(Step::MapField(name));
+                    returns_option = true;
+                } else if seg.ty.is_nullable() {
                     steps.push(Step::OptField(name));
                 } else {
                     steps.push(Step::Field(name));
@@ -579,11 +590,9 @@ fn render_path_inner(chain: &Chain<'_>, force_optional: Option<usize>) -> String
             }
             SegKind::ConstIndex(k) => {
                 let bracket = if optional { "?.[" } else { "[" };
-                if k.fract() == 0.0 {
-                    out.push_str(&format!("{bracket}{}]", k as i64));
-                } else {
-                    out.push_str(&format!("{bracket}{k}]"));
-                }
+                // 直接渲染原始 f64 文本：`k as i64` 对 1e300 会饱和成 i64::MAX，
+                // 诊断里显示的下标与实际键不符。
+                out.push_str(&format!("{bracket}{k}]"));
             }
             SegKind::VarIndex { name, .. } => {
                 let bracket = if optional { "?.[" } else { "[" };
@@ -675,8 +684,19 @@ pub fn assign_names(chains: &[Chain<'_>]) -> Result<Vec<GeneratedName>, Diagnost
 /// 类型必须进键：`item.a.b` 在 `b: Option<T>` 与 `b: T` 下生成出来的函数
 /// 返回类型不同（`Option<&T>` vs `&T`），不能共用一个名字。
 fn chain_key(chain: &Chain<'_>) -> String {
-    let mut out = String::from(chain.base.name());
-    out.push(':');
+    // 基座种类必须进键：`Base::Local("item")` 与 `Base::Item` 的 `name()` 都是 "item"，
+    // 但前者是局部绑定、后者是行数据，签名与 js_path 都不同，不能当成同一条链去重。
+    let mut out = String::new();
+    match chain.base {
+        Base::Item => out.push_str("I:"),
+        Base::Params => out.push_str("P:"),
+        Base::Local(name) => {
+            out.push_str("L:");
+            out.push_str(&format!("{}:", name.len()));
+            out.push_str(name);
+            out.push(':');
+        }
+    }
     out.push_str(if chain.base_ty.is_nullable() || chain.base_nullable {
         "opt"
     } else {
@@ -750,7 +770,14 @@ fn fresh_name(chain: &Chain<'_>, used: &BTreeSet<String>) -> Result<String, Diag
 
 fn base_name(chain: &Chain<'_>) -> String {
     if chain.segs.is_empty() {
-        return chain.base.name().to_string();
+        // 空段链也要规范化：`.some(_ => _)` 这类回调形参作基座时，
+        // `_`/`$`/`1bad`/空串都是非法 Rust 标识符（保留字由 fresh_name 加后缀）。
+        let raw = chain.base.name();
+        let mut out = snake(raw);
+        if out.is_empty() || out == "_" || out.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            out.insert_str(0, "f_");
+        }
+        return out;
     }
     let mut out = String::new();
     for (i, seg) in chain.segs.iter().enumerate() {
@@ -1428,5 +1455,45 @@ mod tests {
             seg("name", SegType::Present, false),
         ];
         assert_eq!(render_path(&Chain::item(&segs)), "item.detail?.[0].name");
+    }
+
+    #[test]
+    fn local_base_collisions_and_invalid_names() {
+        // Base::Local("item") 与 Base::Item 的 name() 相同，去重键必须区分来源
+        let segs = [seg("foo", SegType::Present, false)];
+        let names =
+            assign_names(&[Chain::item(&segs), Chain::local("item", false, &segs)]).unwrap();
+        assert_ne!(names[0].fn_name(), names[1].fn_name());
+
+        // 空段链的 Local 名也要走标识符规范化（`.some(_ => _)` 的回调形参）
+        for (raw, want) in [("_", "f__"), ("$", "f__"), ("1bad", "f_1bad"), ("", "f_")] {
+            let empty = [];
+            let got = assign_names(&[Chain::local(raw, false, &empty)]).unwrap();
+            assert_eq!(got[0].fn_name(), want, "local({raw:?})");
+        }
+    }
+
+    #[test]
+    fn map_noncanonical_index_truncates_steps() {
+        // 非规范键只保留诊断，不能生成饱和的 Step::Index
+        let segs = [
+            seg("m", SegType::Map("string"), false),
+            Segment::const_index(1e300, SegType::Present, false),
+        ];
+        let p = plan(&Chain::item(&segs));
+        assert!(p.has_errors());
+        assert_eq!(p.steps(), &[Step::Field("m")]);
+    }
+
+    #[test]
+    fn field_on_map_returns_option() {
+        let segs = [
+            seg("tags", SegType::Map("string"), false),
+            seg("foo", SegType::Present, false),
+        ];
+        let p = plan(&Chain::item(&segs));
+        assert_eq!(p.steps()[1], Step::MapField("foo"));
+        assert!(p.steps()[1].is_option());
+        assert!(p.returns_option());
     }
 }

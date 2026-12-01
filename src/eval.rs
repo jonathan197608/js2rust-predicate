@@ -49,7 +49,7 @@ impl Program {
                 }
             }
         }
-        let out = eval_node(&self.result, &cx, &mut slots)?;
+        let out = norm(eval_node(&self.result, &cx, &mut slots)?);
         // 与生产端对齐：rquickjs 把完成值按 `bool` 严格转换，非布尔值是**错误**而非
         // truthiness（`undefined?.includes(x)`、裸 `parseInt(...)` 都属此类）。
         match out {
@@ -69,6 +69,15 @@ fn runtime(msg: &str) -> Error {
 /// 类型不匹配（JS 里会得到 `undefined` 或抛 TypeError 的形态，这里显式报错）。
 fn type_err(msg: &str) -> Error {
     Error::new(ErrorKind::Type, msg.to_string())
+}
+
+/// 把可选链短路哨兵归一成 `undefined`：只应在**消费值**的地方调用
+/// （比较、真值判断、方法参数、最终结果），链式节点之间必须原样透传。
+fn norm<'a, D: Data<'a>>(v: Val<'a, D>) -> Val<'a, D> {
+    match v {
+        Val::ShortCircuit => Val::Undefined,
+        other => other,
+    }
 }
 
 /// 读槽位：越界或未初始化都回错误，绝不用下标 panic。
@@ -123,7 +132,7 @@ fn to_js_string<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<Cow<'a, str>> {
         Val::Num(n) => Some(Cow::Owned(format_num(*n))),
         Val::Bool(b) => Some(Cow::Borrowed(if *b { "true" } else { "false" })),
         Val::Null => Some(Cow::Borrowed("null")),
-        Val::Undefined => Some(Cow::Borrowed("undefined")),
+        Val::Undefined | Val::ShortCircuit => Some(Cow::Borrowed("undefined")),
         Val::Arr(_) | Val::Obj(_) => None,
         Val::EmptyObj => None,
     }
@@ -150,17 +159,27 @@ fn eval_node<'a, D: Data<'a>>(
             optional,
         } => {
             let v = eval_node(base, cx, slots)?;
+            if matches!(v, Val::ShortCircuit) {
+                return Ok(Val::ShortCircuit);
+            }
             lookup(v, name, *optional)
         }
         Node::Length { base, optional } => {
             let v = eval_node(base, cx, slots)?;
+            if matches!(v, Val::ShortCircuit) {
+                return Ok(Val::ShortCircuit);
+            }
             match v {
                 Val::Str(s) => Ok(Val::Num(semantics::utf16_len(s) as f64)),
                 Val::Arr(d) => Ok(Val::Num(d.len() as f64)),
-                Val::Undefined | Val::Null if *optional => Ok(Val::Undefined),
+                // 对象可能有自有 `length` 字段；先按属性读，缺失才是 undefined
+                Val::Obj(d) => Ok(d.get("length").map_or(Val::Undefined, val_of)),
+                Val::EmptyObj => Ok(Val::Undefined),
+                Val::Undefined | Val::Null if *optional => Ok(Val::ShortCircuit),
                 Val::Undefined | Val::Null => Err(runtime("读取 null/undefined 的 `.length`")),
-                // 对象、数字、布尔在 JS 里没有自有 `length`，取到的是 undefined（不是抛错）
-                Val::Obj(_) | Val::EmptyObj | Val::Num(_) | Val::Bool(_) => Ok(Val::Undefined),
+                // 数字、布尔装箱后没有自有 `length`，取到的是 undefined（不是抛错）
+                Val::Num(_) | Val::Bool(_) => Ok(Val::Undefined),
+                Val::ShortCircuit => Ok(Val::ShortCircuit),
             }
         }
         Node::Index {
@@ -169,8 +188,11 @@ fn eval_node<'a, D: Data<'a>>(
             optional,
         } => {
             let b = eval_node(base, cx, slots)?;
+            if matches!(b, Val::ShortCircuit) {
+                return Ok(Val::ShortCircuit);
+            }
             let i = eval_node(index, cx, slots)?;
-            index_into(b, i, *optional)
+            index_into(b, norm(i), *optional)
         }
         Node::Call {
             base,
@@ -179,11 +201,14 @@ fn eval_node<'a, D: Data<'a>>(
             arg,
         } => {
             let b = eval_node(base, cx, slots)?;
+            if matches!(b, Val::ShortCircuit) {
+                return Ok(Val::ShortCircuit);
+            }
             let a = eval_node(arg, cx, slots)?;
-            call_method(b, *method, *optional, a)
+            call_method(b, *method, *optional, norm(a))
         }
         Node::ConstIncludes { set, hay } => {
-            let v = eval_node(hay, cx, slots)?;
+            let v = norm(eval_node(hay, cx, slots)?);
             let probe = match v {
                 Val::Str(s) => Probe::Str(s),
                 Val::Num(n) => Probe::Num(n),
@@ -199,23 +224,24 @@ fn eval_node<'a, D: Data<'a>>(
         } => {
             let b = eval_node(base, cx, slots)?;
             match b {
+                Val::ShortCircuit => Ok(Val::ShortCircuit),
                 Val::Arr(d) => {
                     for i in 0..d.len() {
                         let Some(el) = d.at(i) else { continue };
                         slot_set(slots, *slot, val_of(el))?;
-                        if semantics::truthy(&eval_node(body, cx, slots)?) {
+                        if semantics::truthy(&norm(eval_node(body, cx, slots)?)) {
                             return Ok(Val::Bool(true));
                         }
                     }
                     Ok(Val::Bool(false))
                 }
-                Val::Undefined | Val::Null if *optional => Ok(Val::Undefined),
+                Val::Undefined | Val::Null if *optional => Ok(Val::ShortCircuit),
                 Val::Undefined | Val::Null => Err(runtime("`.some` 的调用基座是 null/undefined")),
                 _ => Err(type_err("`.some` 只能用于数组")),
             }
         }
         Node::ParseInt(inner) => {
-            let v = eval_node(inner, cx, slots)?;
+            let v = norm(eval_node(inner, cx, slots)?);
             let n = match v {
                 Val::Str(s) => semantics::parse_int(s),
                 // JS 先字符串化再取数字前缀：`parseInt(1.9)` → 1，
@@ -230,15 +256,15 @@ fn eval_node<'a, D: Data<'a>>(
             Ok(Val::Num(n))
         }
         Node::IsArray(inner) => {
-            let v = eval_node(inner, cx, slots)?;
+            let v = norm(eval_node(inner, cx, slots)?);
             Ok(Val::Bool(matches!(v, Val::Arr(_))))
         }
         Node::Not(inner) => {
-            let v = eval_node(inner, cx, slots)?;
+            let v = norm(eval_node(inner, cx, slots)?);
             Ok(Val::Bool(!semantics::truthy(&v)))
         }
         Node::And(l, r) => {
-            let lv = eval_node(l, cx, slots)?;
+            let lv = norm(eval_node(l, cx, slots)?);
             if semantics::truthy(&lv) {
                 eval_node(r, cx, slots)
             } else {
@@ -246,7 +272,7 @@ fn eval_node<'a, D: Data<'a>>(
             }
         }
         Node::Or(l, r) => {
-            let lv = eval_node(l, cx, slots)?;
+            let lv = norm(eval_node(l, cx, slots)?);
             if semantics::truthy(&lv) {
                 Ok(lv)
             } else {
@@ -254,18 +280,18 @@ fn eval_node<'a, D: Data<'a>>(
             }
         }
         Node::StrictEq(l, r) => {
-            let lv = eval_node(l, cx, slots)?;
-            let rv = eval_node(r, cx, slots)?;
+            let lv = norm(eval_node(l, cx, slots)?);
+            let rv = norm(eval_node(r, cx, slots)?);
             Ok(Val::Bool(semantics::strict_eq(&lv, &rv)))
         }
         Node::LooseEq(l, r) => {
-            let lv = eval_node(l, cx, slots)?;
-            let rv = eval_node(r, cx, slots)?;
+            let lv = norm(eval_node(l, cx, slots)?);
+            let rv = norm(eval_node(r, cx, slots)?);
             Ok(Val::Bool(semantics::loose_eq(&lv, &rv)))
         }
         Node::Rel { op, lhs, rhs } => {
-            let lv = eval_node(lhs, cx, slots)?;
-            let rv = eval_node(rhs, cx, slots)?;
+            let lv = norm(eval_node(lhs, cx, slots)?);
+            let rv = norm(eval_node(rhs, cx, slots)?);
             let ord = semantics::compare(&lv, &rv);
             let out = match (ord, op) {
                 (Some(o), RelOp::Lt) => o.is_lt(),
@@ -295,10 +321,14 @@ fn resolve<'a, D: Data<'a>>(
         PathBase::Local(i) => slot_ref(slots, i)?,
     };
     for seg in segs {
-        // `?.` 只短路"基座为空"；键缺失只产生 undefined，让后续段继续按 JS 规则抛错
+        // `?.` 一旦在任一段短路，整条链后续所有访问都不再发生（JS optional chain 语义），
+        // 用哨兵一路透传到链尾；键缺失则只产生 undefined，让后续段按 JS 规则抛错。
+        if matches!(v, Val::ShortCircuit) {
+            return Ok(Val::ShortCircuit);
+        }
         if matches!(v, Val::Undefined | Val::Null) {
             if seg.optional {
-                return Ok(Val::Undefined);
+                return Ok(Val::ShortCircuit);
             }
             return Err(runtime(&format!(
                 "读取 `{}` 时基座是 null/undefined（JS 会抛 TypeError）",
@@ -309,20 +339,21 @@ fn resolve<'a, D: Data<'a>>(
             Val::Obj(d) => d.get(&seg.name).map_or(Val::Undefined, val_of),
             // 数组/空对象上的具名属性在 JS 里是 undefined（`.length` 另有节点）
             Val::Arr(_) | Val::EmptyObj => Val::Undefined,
-            // 原始类型装箱后没有业务属性
+            // 原始类型装箱后没有业务属性（短路哨兵已在上面拦截）
             _ => Val::Undefined,
         };
     }
     Ok(v)
 }
 
-/// 单段成员访问，`?.` 时基座为空直接返回 `undefined`。
+/// 单段成员访问，`?.` 使基座为空时整链短路（返回哨兵）。
 fn lookup<'a, D: Data<'a>>(v: Val<'a, D>, name: &str, optional: bool) -> Result<Val<'a, D>, Error> {
     match v {
         Val::Obj(d) => Ok(d.get(name).map_or(Val::Undefined, val_of)),
+        Val::ShortCircuit => Ok(Val::ShortCircuit),
         Val::Undefined | Val::Null => {
             if optional {
-                Ok(Val::Undefined)
+                Ok(Val::ShortCircuit)
             } else {
                 Err(runtime(&format!(
                     "读取 `{name}` 时基座是 null/undefined（JS 会抛 TypeError）"
@@ -341,11 +372,17 @@ fn index_into<'a, D: Data<'a>>(
     optional: bool,
 ) -> Result<Val<'a, D>, Error> {
     match (base, index) {
+        (Val::ShortCircuit, _) => Ok(Val::ShortCircuit),
         (Val::Arr(d), Val::Num(n)) => {
             if n < 0.0 || n.fract() != 0.0 {
                 return Ok(Val::Undefined);
             }
             Ok(d.at(n as usize).map_or(Val::Undefined, val_of))
+        }
+        // JS ToPropertyKey：数字键先按 String(n) 转字符串，再查对象属性
+        (Val::Obj(d), Val::Num(n)) => {
+            let key = format_num(n);
+            Ok(d.get(&key).map_or(Val::Undefined, val_of))
         }
         (Val::Obj(d), Val::Str(s)) => Ok(d.get(s).map_or(Val::Undefined, val_of)),
         // 数组上的字符串键：`"length"` 是元属性，规范数字串是下标，其余是普通属性（undefined）
@@ -358,6 +395,18 @@ fn index_into<'a, D: Data<'a>>(
                 None => Ok(Val::Undefined),
             }
         }
+        // 字符串下标同样走 ToPropertyKey：规范数字串按 UTF-16 码元取字符
+        (Val::Str(s), Val::Str(idx)) => match canonical_index(idx) {
+            Some(k) => match utf16_char_at(s, k) {
+                Utf16At::Char(c) => Ok(Val::Str(c)),
+                Utf16At::None => Ok(Val::Undefined),
+                Utf16At::Surrogate => Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "非 BMP 字符的 UTF-16 中间码元是孤立代理，无法用 Rust str 表示",
+                )),
+            },
+            None => Ok(Val::Undefined),
+        },
         (Val::Str(s), Val::Num(n)) => {
             if n < 0.0 || n.fract() != 0.0 {
                 return Ok(Val::Undefined);
@@ -372,10 +421,10 @@ fn index_into<'a, D: Data<'a>>(
                 )),
             }
         }
-        (Val::Undefined | Val::Null, _) if optional => Ok(Val::Undefined),
+        (Val::Undefined | Val::Null, _) if optional => Ok(Val::ShortCircuit),
         (Val::Undefined | Val::Null, _) => Err(runtime("对 null/undefined 取下标")),
         (Val::Arr(_), _) => Err(type_err("数组下标必须是整数")),
-        (Val::Obj(_), _) => Err(type_err("对象下标必须是字符串")),
+        (Val::EmptyObj, _) => Ok(Val::Undefined),
         _ => Ok(Val::Undefined),
     }
 }
@@ -427,8 +476,11 @@ fn call_method<'a, D: Data<'a>>(
     optional: bool,
     arg: Val<'a, D>,
 ) -> Result<Val<'a, D>, Error> {
+    if matches!(base, Val::ShortCircuit) {
+        return Ok(Val::ShortCircuit);
+    }
     if matches!(base, Val::Undefined | Val::Null) && optional {
-        return Ok(Val::Undefined);
+        return Ok(Val::ShortCircuit);
     }
     match base {
         Val::Str(s) => {

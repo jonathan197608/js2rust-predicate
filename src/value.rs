@@ -92,6 +92,11 @@ pub(crate) enum Val<'a, D: Data<'a>> {
     ///
     /// 没有对应的数据游标，所有属性读取都得到 `undefined`，与空对象一致。
     EmptyObj,
+    /// 可选链已在某段短路：语义等于 `undefined`，但后续链式节点必须原样透传，
+    /// 不能按"空基座解引用"报错（`item?.a.length` 在 `item` 为 null 时整链为 undefined）。
+    ///
+    /// 只在链式节点之间流动，进入比较/真值判断前由 `eval::norm` 归一成 `Undefined`。
+    ShortCircuit,
 }
 
 impl<'a, D: Data<'a>> std::fmt::Debug for Val<'a, D> {
@@ -105,6 +110,7 @@ impl<'a, D: Data<'a>> std::fmt::Debug for Val<'a, D> {
             Val::Arr(_) => f.write_str("[array]"),
             Val::Obj(_) => f.write_str("{object}"),
             Val::EmptyObj => f.write_str("{}"),
+            Val::ShortCircuit => f.write_str("undefined"),
         }
     }
 }

@@ -356,6 +356,10 @@ impl<'a> Parser<'a> {
                     Tok::Ident(n) => n.to_string(),
                     _ => return Err(self.unsupported("`.some` 只支持 `x => expr` 形式")),
                 };
+                // 与 JS 一致：保留字与字面量不能作形参名（Node 会报 SyntaxError）。
+                if is_reserved_param(&param) {
+                    return Err(self.syntax(&format!("`{param}` 不能作回调形参名")));
+                }
                 self.bump();
                 if !matches!(self.peek(), Tok::Arrow) {
                     return Err(self.unsupported("`.some` 只支持 `x => expr` 形式"));
@@ -418,6 +422,13 @@ impl<'a> Parser<'a> {
     }
 
     fn ident(&mut self, name: &'a str) -> Result<Expr, Error> {
+        // 局部绑定（`.some` 回调参数、`const` 变量）优先于根名与内建名：
+        // JS 里 `some(item => item.id === 2)` 的 `item` 是元素，不是行数据。
+        // 但 `null`/`true`/`false` 是保留字面量，不能作回调形参（调用方已在 call_args 拒绝）。
+        if let Some(i) = self.lookup(name) {
+            self.bump();
+            return Ok(Expr::Local(i));
+        }
         match name {
             "true" => {
                 self.bump();
@@ -566,6 +577,35 @@ impl<'a> Parser<'a> {
         }
         Ok(inner)
     }
+}
+
+/// JS 保留字与字面量不能作形参名（Node 会报 SyntaxError）。
+fn is_reserved_param(name: &str) -> bool {
+    matches!(
+        name,
+        "null"
+            | "undefined"
+            | "true"
+            | "false"
+            | "typeof"
+            | "new"
+            | "function"
+            | "this"
+            | "delete"
+            | "void"
+            | "await"
+            | "yield"
+            | "class"
+            | "while"
+            | "for"
+            | "if"
+            | "return"
+            | "instanceof"
+            | "in"
+            | "const"
+            | "let"
+            | "var"
+    )
 }
 
 #[cfg(test)]

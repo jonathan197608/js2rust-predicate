@@ -9,7 +9,7 @@ use crate::value::{Data, Val};
 /// JS 真值判断。
 pub(crate) fn truthy<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
     match v {
-        Val::Undefined | Val::Null => false,
+        Val::Undefined | Val::ShortCircuit | Val::Null => false,
         Val::Bool(b) => *b,
         Val::Num(n) => *n != 0.0 && !n.is_nan(),
         Val::Str(s) => !s.is_empty(),
@@ -106,7 +106,7 @@ pub(crate) fn to_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<f64> {
         Val::Num(n) => Some(*n),
         Val::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
         Val::Null => Some(0.0),
-        Val::Undefined => Some(f64::NAN),
+        Val::Undefined | Val::ShortCircuit => Some(f64::NAN),
         Val::Str(s) => Some(str_to_number(s)),
         // 数组/对象在 JS 里走 ToPrimitive，此处不实现
         Val::Arr(_) | Val::Obj(_) | Val::EmptyObj => None,

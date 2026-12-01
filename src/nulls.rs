@@ -109,6 +109,11 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
         let tok = &t.tok;
         match tok {
             Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3) | Tok::Op(Op::Eq2) | Tok::Op(Op::Ne2) => {
+                // 比较链 `a === null === undefined` 的第二个 `===` 比较的是布尔结果，
+                // 不是空值判别：左操作数本身就是上一条比较的右操作数时跳过。
+                if is_comparison_rhs(&tokens, i - 1) {
+                    continue;
+                }
                 let strict = matches!(tok, Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3));
                 match tokens.get(i + 1).map(|t| &t.tok) {
                     Some(Tok::Ident("null")) => record(
@@ -142,9 +147,12 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
             // `null === x` / `void 0 === x` 这类左值写法；字段名叫 `null`/`undefined`
             // 不算判别（`item.undefined === null` 里 `undefined` 是属性名）
             Tok::Ident("null") | Tok::Ident("undefined") => {
+                let prev = i.checked_sub(1).and_then(|j| tokens.get(j)).map(|t| &t.tok);
+                // 属性名（`item.undefined`）不是判别；也不是前一个比较的右操作数
+                // （`a == null === b` 里的 `null` 已被 `==` 记过，`===` 是布尔比较）
                 if matches!(
-                    i.checked_sub(1).and_then(|j| tokens.get(j)).map(|t| &t.tok),
-                    Some(Tok::Dot | Tok::OptDot)
+                    prev,
+                    Some(Tok::Dot | Tok::OptDot | Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2))
                 ) {
                     continue;
                 }
@@ -268,6 +276,20 @@ fn skip_parens(tokens: &[crate::lexer::Token<'_>], mut j: usize) -> usize {
         j += 1;
     }
     j
+}
+
+/// `tokens[j]` 是否是紧邻前一条比较运算符的右操作数。
+///
+/// 比较链 `a === null === b` 中，第二个 `===` 的左操作数 `null` 正是上一条比较的右值，
+/// 此时整条链的值已经是布尔，第二个比较不构成空值判别。
+fn is_comparison_rhs(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
+    matches!(
+        tokens.get(j).map(|t| &t.tok),
+        Some(Tok::Ident("null" | "undefined" | "true" | "false") | Tok::Num(_) | Tok::Str(_))
+    ) && matches!(
+        j.checked_sub(1).and_then(|k| tokens.get(k)).map(|t| &t.tok),
+        Some(Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2))
+    )
 }
 
 #[cfg(test)]
@@ -452,5 +474,20 @@ mod tests {
         let src = "item.status?.status_id !== 0 && item.status?.status_id !== 1";
         let diags = check(src, NullMode::Merge).unwrap();
         assert!(diags.is_empty(), "数字比较不应被当成空值判别");
+    }
+
+    #[test]
+    fn chained_comparisons_are_not_null_checks() {
+        // `a == null === b` 的真判别只有 `== null` 一次；后面是布尔比较
+        let cases = [
+            ("a == null === b", NullForm::LooseNull),
+            ("a === null === b", NullForm::StrictNull),
+            ("a === null === undefined", NullForm::StrictNull),
+        ];
+        for (src, expected) in cases {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}: {found:?}");
+            assert_eq!(found[0].form(), expected, "{src}");
+        }
     }
 }

@@ -49,14 +49,31 @@
 - 测试：`tests/chain_api.rs` 8 条（外部视角）+ `chain`/`nulls` 模块内 25 条，
   总数 36 → 93；`examples/chain_check.rs` 演示 codegen 侧的完整调用链。
 
+### Fixed（第三轮收敛复核）
+
+- **可选链整链短路**：`item?.a.length` / `item?.a['x']` / `item?.a.includes()` / `item?.a.indexOf()` /
+  `item?.a.some()` 在基座为 null 时此前报 `Runtime`（把短路得到的 `undefined` 当成空基座解引用），
+  Node 全为 `true`。新增内部 `Val::ShortCircuit` 哨兵，从短路点透传到整条链尾，进入比较/真值判断前归一。
+- **`.some` 回调参数遮蔽**：`some(item => item.id === 2)` 的 `item` 此前被当成行数据而恒 `false`；
+  现在局部绑定优先于根名与内建名。保留字/字面量作形参名（Node 的 SyntaxError）改为 `Syntax`。
+- **模板插值跳过注释**：`${ /* } */ 3}` 与 `${ // } \n 3}` 里的 `}` 不再被当成插值终结符。
+- **对象自有 `length` 与 ToPropertyKey**：`({length:3}).length === 3`、`obj[0]` ≡ `obj["0"]`、
+  `'abc'['1']` ≡ `'abc'[1]` 均与 Node 对齐。
+- **`nulls` 比较链**：`a == null === b` / `a === null === undefined` 的第二个比较此前被误记成空值判别，
+  现在每个运算符最多一条、且布尔比较不算判别。
+- **`chain` 命名与计划**：`Base::Local("item")` 与 `Base::Item` 的去重键撞车已消歧；
+  空段链 Local 名（`.some(_ => _)`）走标识符规范化；Map 非规范数字键截断 steps
+  （不再留下饱和 `Step::Index`）；`Map` 上的静态键改走 `Step::MapField`，`is_option()` 与
+  `returns_option()` 与同类下标步骤一致。
+
 ### Fixed（发布审计·收敛轮）
 
 - **长 `!` 链不再栈溢出**：`unary()` 的递归此前绕过 `expr()` 的深度计数，800 个 `!`
   在 debug 构建下直接 SIGABRT；现在递归前记账，超 32 层回 `Limit`。
 - **`String(n)` 等距 tie 记录为已知边界**：f64 精确值落在两个最短十进制表示的
   中点时（如 `771558860699787.3` 真实值 `.25`），ECMAScript 取偶数尾数（`.2`）、
-  Rust `{:e}` 取 `.3`。5000 个随机 f64 对拍中命中 10 个，但谓词语料不含模板常量
-  数字比较，不引入高精度判定，保留零依赖与热路径开销。
+  Rust `{:e}` 取 `.3`。这类值极罕见（约 20000 个随机 f64 中 5 个，与 `compile.rs` 注释同口径），
+  且谓词语料不含模板常量数字比较，不引入高精度判定，保留零依赖与热路径开销。
 - **`nulls` 一个运算符只记一条判别**：`void 0 === null` 曾在同一 offset 记两条
   （`VoidZero` + `StrictNull`），合并模型下报两条 `E_NULL_STRICT`；现按 offset 去重。
   `void` 操作数支持任意层括号（`void (((0)))`）。
@@ -136,7 +153,7 @@
 ### Changed
 
 - `tests/**`、`examples/**` 业务字段中性化后纳入发布包（`include` 白名单），
-  包内测试可直接 `cargo test`；包体积 17 → 21 文件、37.2 KiB 压缩。
+  包内测试可直接 `cargo test`；当时包体积 17 → 21 文件、37.2 KiB 压缩（当前发布面为 25 文件）。
 - 移除源码里 8 处 `dead_code` 豁免（6 个 crate 级 `#![allow(dead_code)]` + 2 个条目级），
   改为让编译器真正守门；顺带删掉 4 个从未被调用的内部项（`Tok::Question`、
   `PathBase::to_node`、`Val::kind`、`ConstSet::len`）。`Program.slots` 改为在

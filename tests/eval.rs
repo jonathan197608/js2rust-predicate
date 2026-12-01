@@ -598,3 +598,89 @@ fn surrogate_middle_index_is_explicitly_unsupported() {
     let r = compile("item[2] === undefined").unwrap();
     assert!(r.eval(Json::Str("😀"), None).unwrap());
 }
+
+#[test]
+fn optional_chain_short_circuits_the_whole_tail() {
+    // `?.` 一旦触发，后续 .length / [i] / 方法调用全部短路成 undefined，
+    // 不能按"空基座解引用"报错（与 JS 一致）。
+    for src in [
+        "item?.a['x'] === undefined",
+        "item?.a.length === undefined",
+        "item?.a.includes('x') === undefined",
+        "item?.a.indexOf('x') === undefined",
+        "item?.list.some(x => x === 1) === undefined",
+    ] {
+        let p = compile(src).unwrap();
+        assert!(p.eval(Json::Null, None).unwrap(), "{src}");
+    }
+
+    // 中间某段可选：a 为 null 时 b 及其后的调用一起短路
+    let null_a = obj(&[("a", Json::Null)]);
+    let q = compile("item.a?.b.includes('x') === undefined").unwrap();
+    assert!(q.eval(null_a, None).unwrap());
+
+    // 基座非空但键缺失时仍按 JS 抛错（`.includes` 在 undefined 上是 TypeError）
+    let missing = obj(&[]);
+    let r = compile("item.a?.b.includes('x')").unwrap();
+    assert_eq!(
+        r.eval(missing, None).unwrap_err().kind(),
+        ErrorKind::Runtime
+    );
+}
+
+#[test]
+fn some_callback_param_shadows_roots_and_builtins() {
+    let kv1 = [("id", Json::Num(1.0))];
+    let kv2 = [("id", Json::Num(2.0))];
+    let e1 = obj(&kv1);
+    let e2 = obj(&kv2);
+    let list = [e1, e2];
+    let kv_row = [("list", Json::Arr(&list)), ("id", Json::Num(99.0))];
+    let row = obj(&kv_row);
+    // JS: `some(item => item.id === 2)` 的 `item` 是元素，遮蔽行数据
+    let p = compile("item.list.some(item => item.id === 2)").unwrap();
+    assert!(p.eval(row, None).unwrap());
+
+    let nums = [Json::Num(1.0), Json::Num(2.0)];
+    let kv_row2 = [("list", Json::Arr(&nums))];
+    let row2 = obj(&kv_row2);
+    let q = compile("item.list.some(parseInt => parseInt === 2)").unwrap();
+    assert!(q.eval(row2, None).unwrap());
+
+    // 保留字/字面量 cannot be a param name（Node 报 SyntaxError）
+    assert_eq!(
+        compile("item.list.some(null => null === 2)")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Syntax
+    );
+    assert_eq!(
+        compile("item.list.some(undefined => undefined === 2)")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Syntax
+    );
+}
+
+#[test]
+fn object_own_length_and_to_property_key() {
+    // 对象自有 `length` 字段优先于"对象没有 length"的兜底
+    let p = compile("item.length === 3").unwrap();
+    assert!(p.eval(obj(&[("length", Json::Num(3.0))]), None).unwrap());
+
+    // 数字下标先按 String(n) 转键；字符串下标按规范数字串取 UTF-16 码元
+    let map = [("0", Json::Str("zero"))];
+    let q = compile("item.map[0] === 'zero'").unwrap();
+    assert!(q.eval(obj(&[("map", obj(&map))]), None).unwrap());
+    let r = compile("'abc'['1'] === 'b'").unwrap();
+    assert!(r.eval(Json::Null, None).unwrap());
+}
+
+#[test]
+fn template_interpolation_ignores_comment_braces() {
+    // 注释内的 `}` 不是插值终结符
+    let p = compile("`${ /* } */ 3}` === '3'").unwrap();
+    assert!(p.eval(Json::Null, None).unwrap());
+    let q = compile("`${ // } \n 3}` === '3'").unwrap();
+    assert!(q.eval(Json::Null, None).unwrap());
+}

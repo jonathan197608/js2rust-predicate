@@ -385,6 +385,26 @@ impl<'a> Lexer<'a> {
                     let mut depth = 1usize;
                     while let Some(c) = self.peek_byte() {
                         match c {
+                            // 注释里的 `}` 不是插值终结符；与 skip_trivia 的规则一致
+                            b'/' if self.peek_at(1) == Some(b'/') => {
+                                self.pos += 2;
+                                while let Some(lc) = self.peek_byte() {
+                                    self.pos += 1;
+                                    if lc == b'\n' || lc == b'\r' {
+                                        break;
+                                    }
+                                }
+                            }
+                            b'/' if self.peek_at(1) == Some(b'*') => {
+                                self.pos += 2;
+                                while let Some(bc) = self.peek_byte() {
+                                    if bc == b'*' && self.peek_at(1) == Some(b'/') {
+                                        self.pos += 2;
+                                        break;
+                                    }
+                                    self.pos += 1;
+                                }
+                            }
                             b'{' => {
                                 depth += 1;
                                 self.pos += 1;

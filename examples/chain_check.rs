@@ -118,6 +118,7 @@ fn render_steps(steps: &[Step<'_>], returns_option: bool) -> String {
         match s {
             Step::Field(name) => out.push_str(&format!(".{name}")),
             Step::OptField(name) => out.push_str(&format!(".{name}.as_ref()")),
+            Step::MapField(name) => out.push_str(&format!(".get(\"{name}\")")),
             Step::Index(k) => out.push_str(&format!(".get({k})")),
             Step::VarIndex(IndexTy::I64) => out.push_str(".get(usize::try_from(idx).ok()?)"),
             Step::VarIndex(IndexTy::F64) => out.push_str(".get(float_to_index(idx)?)"),

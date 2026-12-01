@@ -123,12 +123,14 @@ impl<'a, 'x: 'a> Data<'a> for AnyVal<'x> { /* ... */ }
 | `.length` | 字符串按 UTF-16 码元（emoji 计 2），数组按元素数 |
 | `.some` | 回调参数进独立槽位，不污染外层绑定 |
 | `parseInt` | 跳过前导空白、可选正负号、取连续十进制前缀；数值实参先按 `String(n)` 转换（`parseInt(1e21)` → `1`）；无数字 → `NaN` |
-| `?.` | 只在基座为 `null`/`undefined` 时整条链短路成 `undefined`；键缺失只产生 `undefined`，后续段继续按 JS 抛错 |
+| `?.` | 一旦某段基座为 `null`/`undefined`，**整条链的后续访问全部短路**成 `undefined`（含 `.length`、`[i]`、`.includes`/`.some` 等）；键缺失只产生 `undefined`，后续段继续按 JS 抛错 |
 | 字符串比较 `a < b` | 按 UTF-16 码元序（ASCII 快路径），与 JS 一致 |
 | 非 BMP 字符串中间下标 | `"😀"[1]` 在 JS 返回孤立代理码元，Rust `str` 无法表达；返回 `ErrorKind::Unsupported`，不做 `undefined` 兜底 |
-| 数字转字符串 | 与 `String(n)` 一致：十进制指数 ≥21 或 ≤-7 用指数记法（`1e+21`、`1e-7`），`-0` 输出 `"0"` |
-| 空基座解引用 | `undefined.includes(x)`、`item.a.b` 在 `a` 缺失时 → `ErrorKind::Runtime`（复刻 JS TypeError） |
-| 形状不符 | `.length` 用于对象、`.some` 用于字符串、数组下标给字符串 → `ErrorKind::Type` |
+| 数字转字符串 | 与 `String(n)` 一致：十进制指数 ≥21 或 ≤-7 用指数记法（`1e+21`、`1e-7`），`-0` 输出 `"0"`；极窄等距 tie 边界除外（`771558860699787.3` → `.3`，Node 为 `.2`，见 CHANGELOG「已知边界」） |
+| 空基座解引用 | `undefined.includes(x)`、`item.a.b` 在 `a` 缺失时 → `ErrorKind::Runtime`（复刻 JS TypeError）；`?.` 触发的短路不报错 |
+| 回调参数遮蔽 | `.some(item => item.id === 2)` 的 `item` 是元素，遮蔽行数据；保留字/字面量（`null`/`undefined`/`true` 等）不能作形参名（Node 报 SyntaxError） |
+| 对象下标与 length | 数字下标先按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；对象自有 `length` 字段优先于"对象无 length"兜底；`'abc'['1']` ≡ `'abc'[1]` |
+| 形状不符 | `.some` 用于字符串、数组下标给非整数 → `ErrorKind::Type`；对象无自有 `length` 取 `undefined`（与 JS 一致） |
 
 ## 上限与错误
 
@@ -152,7 +154,7 @@ impl<'a, 'x: 'a> Data<'a> for AnyVal<'x> { /* ... */ }
 | 4 子句混合谓词 | **135 ns/行** |
 | 单个 `.includes`（3 / 25 / 40 元素） | **26–33 ns/行** |
 | 热路径堆分配 | **0 次**（200k 行，计数 allocator 实测） |
-| `compile` 稳态 | **2.2 µs/次**（121 条表达式启动预热 ≈ 0.2 ms） |
+| `compile` 冷编译 | **14–29 µs/次**（`examples/bench.rs` 单次编译实测；仓库内无稳态预热测量，不再引用旧数字） |
 
 基准用标准库自带的程序（`examples/bench.rs`）而非 criterion——本 crate 的
 dev-dependencies 只有 `serde_json`，只为适配示例服务，不进运行时。
