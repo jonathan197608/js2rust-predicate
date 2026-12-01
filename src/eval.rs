@@ -79,6 +79,14 @@ fn needs_to_primitive<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
     matches!(v, Val::Arr(_) | Val::Obj(_) | Val::EmptyObj)
 }
 
+/// 值是否为 JS 引用类型。`Data` 是零分配游标，没有对象身份信息，
+/// 因此两个引用之间的 `===` / `.includes` / `.indexOf` 无法判定（同一引用
+/// 在 JS 为 true，不同引用为 false）。调用方必须显式报 `Unsupported`，
+/// 不能静默按 false 处理。
+fn needs_identity<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
+    matches!(v, Val::Arr(_) | Val::Obj(_) | Val::EmptyObj)
+}
+
 /// 把可选链短路哨兵归一成 `undefined`：只应在**消费值**的地方调用
 /// （比较、真值判断、方法参数、最终结果），链式节点之间必须原样透传。
 fn norm<'a, D: Data<'a>>(v: Val<'a, D>) -> Val<'a, D> {
@@ -303,6 +311,15 @@ fn eval_node<'a, D: Data<'a>>(
         Node::StrictEq(l, r) => {
             let lv = norm(eval_node(l, cx, slots)?);
             let rv = norm(eval_node(r, cx, slots)?);
+            // 引用之间要做身份比较（`item.o === item.o` 在 JS 为 true），
+            // 而 Data 游标没有身份信息；静默按 false 会改写语义。
+            // 一边是引用、一边是原始值则类型必不同，恒 false，无需拒绝。
+            if needs_identity(&lv) && needs_identity(&rv) {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "对象/数组之间的 `===`/`!==` 需要引用身份，契约外".to_string(),
+                ));
+            }
             Ok(Val::Bool(semantics::strict_eq(&lv, &rv)))
         }
         Node::LooseEq(l, r) => {
@@ -501,14 +518,20 @@ enum Utf16At<'a> {
 fn utf16_char_at(s: &str, idx: usize) -> Utf16At<'_> {
     let mut pos = 0usize;
     for (byte, ch) in s.char_indices() {
+        let units = ch.len_utf16();
         if pos == idx {
-            let end = byte + ch.len_utf8();
-            return match s.get(byte..end) {
-                Some(c) => Utf16At::Char(c),
-                None => Utf16At::None,
+            // 非 BMP 字符的起始码元是孤立高代理：JS `"😀"[0]` / `"a😀b"[1]`
+            // 返回 `"\ud83d"`，不等于完整字符。Rust str 表达不了单独代理，
+            // 与落在代理对中间的低代理一样按契约外拒绝，不能静默返回整字符。
+            return if units == 1 {
+                match s.get(byte..byte + ch.len_utf8()) {
+                    Some(c) => Utf16At::Char(c),
+                    None => Utf16At::None,
+                }
+            } else {
+                Utf16At::Surrogate
             };
         }
-        let units = ch.len_utf16();
         if units == 2 && pos < idx && idx < pos + units {
             return Utf16At::Surrogate;
         }
@@ -546,6 +569,10 @@ fn call_method<'a, D: Data<'a>>(
             }
         }
         Val::Arr(d) => match method {
+            Method::Includes | Method::IndexOf if needs_identity(&arg) => Err(Error::new(
+                ErrorKind::Unsupported,
+                "数组方法的引用参数需要身份比较，契约外".to_string(),
+            )),
             Method::Includes => {
                 for i in 0..d.len() {
                     let Some(el) = d.at(i) else { continue };

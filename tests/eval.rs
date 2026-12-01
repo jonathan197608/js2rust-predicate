@@ -650,13 +650,16 @@ fn parse_int_on_numbers_follows_js_stringification() {
 
 #[test]
 fn surrogate_middle_index_is_explicitly_unsupported() {
-    // JS: "😀"[1] 是孤立高代理 "\ude00"；Rust str 无法表达，改为显式报错
-    let p = compile("item[1] === undefined").unwrap();
-    let err = p.eval(Json::Str("😀"), None).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
-
-    let q = compile("item[0] === '😀'").unwrap();
-    assert!(q.eval(Json::Str("😀"), None).unwrap());
+    // JS: "😀"[0] 是孤立高代理 \ud83d，[1] 是孤立低代理 \ude00；
+    // Rust str 都表达不了，必须显式 Unsupported（不能把 [0] 误当完整字符）。
+    for src in ["item[0] === '😀'", "item[1] === undefined"] {
+        let p = compile(src).unwrap();
+        assert_eq!(
+            p.eval(Json::Str("😀"), None).err().map(|e| e.kind()),
+            Some(ErrorKind::Unsupported),
+            "{src}"
+        );
+    }
 
     let r = compile("item[2] === undefined").unwrap();
     assert!(r.eval(Json::Str("😀"), None).unwrap());
@@ -991,5 +994,62 @@ fn huge_string_array_index_never_reaches_adapter() {
         assert!(p.eval(row, None).unwrap(), "{src}");
     }
     let p = compile("item[\"0\"] !== undefined").unwrap();
+    assert!(p.eval(row, None).unwrap());
+}
+
+#[test]
+fn non_bmp_start_code_unit_is_not_the_whole_char() {
+    // JS 按 UTF-16 码元取下标："a😀b"[1] 是孤立高代理 \ud83d，
+    // 不是完整 emoji；Rust str 表达不了单独代理，必须显式契约外拒绝。
+    let row = obj(&[("s", Json::Str("a😀b"))]);
+    for src in [
+        "item.s[1] === '😀'",
+        "item.s[2] === '😀'",
+        "item['s'][1] === '😀'",
+    ] {
+        let p = compile(src).unwrap();
+        assert_eq!(
+            p.eval(row, None).err().map(|e| e.kind()),
+            Some(ErrorKind::Unsupported),
+            "{src}"
+        );
+    }
+    // BMP 与越界行为不变
+    let p = compile("item.s[0] === 'a'").unwrap();
+    assert!(p.eval(row, None).unwrap());
+    let p = compile("item.s[3] === 'b'").unwrap();
+    assert!(p.eval(row, None).unwrap());
+    let p = compile("item.s[4] === undefined").unwrap();
+    assert!(p.eval(row, None).unwrap());
+}
+
+#[test]
+fn reference_identity_comparisons_are_unsupported_not_silent_false() {
+    let arr = [Json::Num(1.0)];
+    let nested = [("o", Json::Arr(&arr)), ("arr", Json::Arr(&arr))];
+    let row = Json::Obj(&nested);
+    // JS 里 `item.o === item.o` 为 true（同一引用）；游标没有身份信息，
+    // 必须显式拒绝，不能静默当成 false 参与逻辑运算。
+    for src in [
+        "item.o === item.o",
+        "item.o !== item.o",
+        "item.o === item.arr",
+        "item.arr.includes(item.o)",
+        "item.arr.indexOf(item.o) === 0",
+    ] {
+        let p = compile(src).unwrap();
+        assert_eq!(
+            p.eval(row, None).err().map(|e| e.kind()),
+            Some(ErrorKind::Unsupported),
+            "{src}"
+        );
+    }
+    // 一边是引用、一边是原始值时类型必不同，恒 false，无需拒绝
+    let p = compile("item.o === 1").unwrap();
+    assert!(!p.eval(row, None).unwrap());
+    let p = compile("item.o === null").unwrap();
+    assert!(!p.eval(row, None).unwrap());
+    // 原始值之间仍按值比较
+    let p = compile("item.arr[0] === 1").unwrap();
     assert!(p.eval(row, None).unwrap());
 }

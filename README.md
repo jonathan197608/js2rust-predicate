@@ -54,13 +54,13 @@ let hit: bool = program.eval(row, Some(params))?;                               
 | 结果类型 | **必须布尔**；完成值是 `undefined`/数字/字符串 → `Runtime`，不做 truthiness 兜底（对齐 rquickjs `eval::<bool>`） |
 | 缺失键 | `undefined`，不等于 `null`；`undefined !== 0` 为 true，`null == undefined` 为 true |
 | `params` 缺省 | 等价于 `{}`，不是 `undefined` |
-| `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）。数组/对象参与 `===` 恒 false（引用身份）；参与 `==` 或关系比较 → `Unsupported`（需 ToPrimitive） |
+| `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）。引用之间 `===`（`item.o === item.o`）及数组方法的引用参数 → `Unsupported`（游标无身份信息）；引用与原始值比较恒 false；引用参与 `==` / 关系比较 → `Unsupported`（需 ToPrimitive） |
 | `.includes` / `.indexOf` | 字符串子串 / 数组 `SameValueZero`（`NaN` 命中自身、`±0` 互通）；`.indexOf` 未找到 `-1` |
 | `.startsWith` / `.endsWith` | 只对字符串基座成立；参数按 ToString 收（`2026` → `"2026"`），空串恒真；`.startsWith(x, 2)` 这类第二参数在编译期报 `Unsupported` |
 | `.some` | 回调参数遮蔽外层同名绑定；`null`/`undefined`/保留字不能作形参 |
 | `?.` | 某段基座为空 → 整链后续访问全短路成 `undefined`；键缺失只产生 `undefined`，后续段按 JS 抛错；括号 `(item?.a).length` 会打断短路 |
 | 下标 / length | 数字下标按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；对象自有 `length` 优先；`.length` 按 UTF-16 码元（emoji 计 2） |
-| 边界 | 非 BMP 中间下标（`"😀"[1]`）→ `Unsupported`；空基座解引用 → `Runtime`（复刻 TypeError）；极窄数字 tie（`771558860699787.3` → `.3`，Node 为 `.2`）见 CHANGELOG |
+| 边界 | 非 BMP 码元下标（`"😀"[0]`、`"a😀b"[1]` 这类孤立代理）→ `Unsupported`；空基座解引用 → `Runtime`（复刻 TypeError）；极窄数字 tie（`771558860699787.3` → `.3`，Node 为 `.2`）见 CHANGELOG |
 
 逐条单测在 `src/semantics.rs`。
 

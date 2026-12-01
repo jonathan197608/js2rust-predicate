@@ -28,7 +28,9 @@ pub(crate) fn same_value_zero<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -
 
 /// 严格相等 `===`：类型不同即 false，数字按 `f64` 比较。
 ///
-/// 数组/对象是引用语义，游标无法表达引用身份，一律判为不相等（并在 README 注明）。
+/// 数组/对象是引用语义，游标无法表达引用身份：本函数对它们返回 false，
+/// 但调用方（`eval::Node::StrictEq`、数组 `.includes`/`.indexOf`）在引用参与时
+/// 会先报 `Unsupported`，不让这个占位结果流到用户面前。
 pub(crate) fn strict_eq<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool {
     match (a, b) {
         (Val::Undefined, Val::Undefined) => true,

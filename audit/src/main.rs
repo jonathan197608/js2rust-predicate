@@ -12,8 +12,10 @@
 //! 语料与报告都不入库（`audit/corpus/`、`audit/reports/` 已 gitignore）。
 
 mod adapt;
+mod broad;
 mod compare;
 mod extract;
+mod fuzz;
 mod legacy;
 mod nullish;
 mod rows;
@@ -40,6 +42,12 @@ fn main() {
         }
         "strings" => {
             std::process::exit(strings::run());
+        }
+        "broad" => {
+            std::process::exit(broad::run());
+        }
+        "fuzz" => {
+            std::process::exit(fuzz::run());
         }
         "compare" => {
             let r = compare::run(&repo);

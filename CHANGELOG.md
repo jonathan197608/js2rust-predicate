@@ -2,6 +2,22 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.4] - 2026-12-01
+
+### Fixed（第九轮审计 · 语义差分 fuzz）
+
+- **非 BMP 起始码元被当成完整字符**：`utf16_char_at` 先判 `pos == idx` 再判代理对，
+  导致 `"a😀b"[1]` 返回完整 emoji。JS 按 UTF-16 码元取下标，此处应是孤立高代理
+  `\ud83d`（不等于 `'😀'`）；rquickjs 实测 `false`、crate 返回 `true`，属静默差异。
+  现在非 BMP 字符的起始与中间码元统一走 `Unsupported`（Rust str 表达不了孤立代理）。
+- **引用之间的 `===` 静默按 false**：`strict_eq` 对 `Arr`/`Obj`/`EmptyObj` 一律返回
+  false，但 `item.o === item.o` 在 JS 为 true（同一引用）。`Data` 游标没有身份信息，
+  现在引用之间 `===`/`!==`、数组 `.includes`/`.indexOf` 的引用参数统一报
+  `Unsupported`；引用与原始值比较因类型必不同，仍恒 false。
+- **审计工具增强**：新增 `audit broad`（1596 组交叉组合）与 `audit fuzz`
+  （2000 表达式 / 13520 组可复现差分），均把静默差异与契约外拒绝分开统计。
+  本轮修复前 fuzz 有 19 个静默差异，修复后 0。
+
 ## [0.1.3] - 2026-12-01
 
 ### Fixed（第八轮审计 · 资源耗尽与注入）
