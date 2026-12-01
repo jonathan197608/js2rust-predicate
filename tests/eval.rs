@@ -626,6 +626,15 @@ fn optional_chain_short_circuits_the_whole_tail() {
         r.eval(missing, None).unwrap_err().kind(),
         ErrorKind::Runtime
     );
+
+    // 短路哨兵不能跨表达式泄漏：绑定后是普通 undefined，`x.length` 在 JS 抛 TypeError
+    let s = compile("const x = item?.a; x === undefined").unwrap();
+    assert!(s.eval(Json::Null, None).unwrap());
+    let t = compile("const x = item?.a; x.length === undefined").unwrap();
+    assert_eq!(
+        t.eval(Json::Null, None).unwrap_err().kind(),
+        ErrorKind::Runtime
+    );
 }
 
 #[test]

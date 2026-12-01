@@ -41,7 +41,9 @@ impl Program {
         for step in self.steps.iter() {
             match step {
                 Node::Set { slot, value } => {
-                    let v = eval_node(value, &cx, &mut slots)?;
+                    // 短路哨兵只在**同一条链**内透传；一旦绑定到变量就成了普通
+                    // undefined，后续 `x.length` 在 JS 里是 TypeError 而不是短路。
+                    let v = norm(eval_node(value, &cx, &mut slots)?);
                     slot_set(&mut slots, *slot, v)?;
                 }
                 _ => {
@@ -266,7 +268,8 @@ fn eval_node<'a, D: Data<'a>>(
         Node::And(l, r) => {
             let lv = norm(eval_node(l, cx, slots)?);
             if semantics::truthy(&lv) {
-                eval_node(r, cx, slots)
+                // 逻辑运算跨过了链的边界：右值即使是短路线，结果也是普通值。
+                Ok(norm(eval_node(r, cx, slots)?))
             } else {
                 Ok(lv)
             }
@@ -276,7 +279,7 @@ fn eval_node<'a, D: Data<'a>>(
             if semantics::truthy(&lv) {
                 Ok(lv)
             } else {
-                eval_node(r, cx, slots)
+                Ok(norm(eval_node(r, cx, slots)?))
             }
         }
         Node::StrictEq(l, r) => {
