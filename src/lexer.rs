@@ -95,6 +95,12 @@ impl<'a> Lexer<'a> {
                 });
                 return Ok(out);
             }
+            // `.5` 是合法数字字面量，必须先于 `.` 属性记号判断
+            if self.peek_byte() == Some(b'.') && matches!(self.peek_at(1), Some(b'0'..=b'9')) {
+                let tok = self.number()?;
+                out.push(Token { tok, offset });
+                continue;
+            }
             let tok = self.next_tok()?;
             out.push(Token { tok, offset });
         }
@@ -178,11 +184,16 @@ impl<'a> Lexer<'a> {
             b'!' | b'=' => Ok(self.eq_family(b)),
             b'<' | b'>' => Ok(self.rel_family(b)),
             b'&' | b'|' => self.logical_family(b, start),
-            other => Err(Self::err(
-                ErrorKind::Unsupported,
-                start,
-                &format!("不支持的字符 `{other}`"),
-            )),
+            other => {
+                // 多字节字符的首字节是 UTF-8 编码值（如 `中` → 228），直接打印
+                // 数字没有意义；在合法范围内还原成字符显示。
+                let ch = self.src[start..].chars().next().unwrap_or(other as char);
+                Err(Self::err(
+                    ErrorKind::Unsupported,
+                    start,
+                    &format!("不支持的字符 `{ch}`"),
+                ))
+            }
         }
     }
 
@@ -267,10 +278,24 @@ impl<'a> Lexer<'a> {
                 "十六进制字面量不支持",
             ));
         }
+        // sloppy mode 的前导零字面量是 legacy octal（`0123` → 83）。静默当十进制
+        // 会给出错误结果；显式拒绝，让调用方看到契约边界。
+        // `0` 单独出现、以及 `0.` / `0e` 不是 legacy octal。
+        if self.peek_byte() == Some(b'0')
+            && matches!(self.peek_at(1), Some(b'0'..=b'7'))
+            && !matches!(self.peek_at(2), Some(b'.') | Some(b'e') | Some(b'E'))
+        {
+            return Err(Self::err(
+                ErrorKind::Unsupported,
+                start,
+                "前导零数字（legacy octal）不支持",
+            ));
+        }
         while matches!(self.peek_byte(), Some(b'0'..=b'9')) {
             self.pos += 1;
         }
-        if self.peek_byte() == Some(b'.') && matches!(self.peek_at(1), Some(b'0'..=b'9')) {
+        // 小数点：允许 `0.` / `1.`（JS 合法），也允许 `.5`（入口在上面的 tokenize 分流）
+        if self.peek_byte() == Some(b'.') {
             self.pos += 1;
             while matches!(self.peek_byte(), Some(b'0'..=b'9')) {
                 self.pos += 1;
@@ -326,7 +351,8 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
         let raw = &self.src[start + 1..self.pos - 1];
-        Ok(Tok::Str(lit(raw, start, escaped)?))
+        // `raw` 从引号后一位开始，转义的字节偏移基准是 `start + 1`
+        Ok(Tok::Str(lit(raw, start + 1, escaped)?))
     }
 
     fn template(&mut self) -> Result<Tok<'a>, Error> {
@@ -342,7 +368,7 @@ impl<'a> Lexer<'a> {
             match b {
                 b'`' => {
                     let lit_end = self.pos;
-                    push_literal(&mut segs, &self.src[lit_start..lit_end], start, escaped)?;
+                    push_literal(&mut segs, &self.src[lit_start..lit_end], lit_start, escaped)?;
                     self.pos += 1;
                     return Ok(Tok::Tpl(segs));
                 }
@@ -352,7 +378,7 @@ impl<'a> Lexer<'a> {
                 }
                 b'$' if self.peek_at(1) == Some(b'{') => {
                     let lit_end = self.pos;
-                    push_literal(&mut segs, &self.src[lit_start..lit_end], start, escaped)?;
+                    push_literal(&mut segs, &self.src[lit_start..lit_end], lit_start, escaped)?;
                     escaped = false;
                     self.pos += 2;
                     let src_start = self.pos;
@@ -482,21 +508,100 @@ fn decode_escapes(raw: &str, offset: usize) -> Result<String, Error> {
             '`' => out.push('`'),
             '/' => out.push('/'),
             '$' => out.push('$'),
-            'u' => {
-                let mut hex = String::with_capacity(4);
-                for _ in 0..4 {
+            'x' => {
+                // `\xHH`：两个十六进制位
+                let mut hex = String::with_capacity(2);
+                for _ in 0..2 {
                     match chars.next() {
                         Some((_, h)) if h.is_ascii_hexdigit() => hex.push(h),
                         _ => {
                             return Err(Error::new(
                                 ErrorKind::Unsupported,
-                                "`\\u` 需要 4 位十六进制",
+                                "`\\x` 需要 2 位十六进制",
                             )
                             .with_offset(offset + i));
                         }
                     }
                 }
-                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                let cp = u32::from_str_radix(&hex, 16).unwrap_or(0xFFFD);
+                out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+            }
+            'u' => {
+                let cp = match chars.peek().map(|(_, c)| *c) {
+                    // ES6 `\u{...}`：可变长十六进制
+                    Some('{') => {
+                        chars.next();
+                        let mut hex = String::with_capacity(6);
+                        loop {
+                            match chars.next() {
+                                Some((_, '}')) => break,
+                                Some((_, h)) if h.is_ascii_hexdigit() => hex.push(h),
+                                _ => {
+                                    return Err(Error::new(
+                                        ErrorKind::Unsupported,
+                                        "`\\u{...}` 缺少右花括号或非十六进制",
+                                    )
+                                    .with_offset(offset + i));
+                                }
+                            }
+                        }
+                        u32::from_str_radix(&hex, 16).map_err(|_| {
+                            Error::new(ErrorKind::Unsupported, "非法的 `\\u{...}` 码点")
+                                .with_offset(offset + i)
+                        })?
+                    }
+                    _ => {
+                        let mut hex = String::with_capacity(4);
+                        for _ in 0..4 {
+                            match chars.next() {
+                                Some((_, h)) if h.is_ascii_hexdigit() => hex.push(h),
+                                _ => {
+                                    return Err(Error::new(
+                                        ErrorKind::Unsupported,
+                                        "`\\u` 需要 4 位十六进制",
+                                    )
+                                    .with_offset(offset + i));
+                                }
+                            }
+                        }
+                        let first = u32::from_str_radix(&hex, 16).unwrap_or(0xFFFD);
+                        // 代理对：`\uD83D\uDE00` 合成 U+1F600。孤立代理无法用
+                        // Rust str 表达，按既有契约报 Unsupported。
+                        if (0xD800..=0xDBFF).contains(&first) {
+                            let save = chars.clone();
+                            let mut low = String::new();
+                            if matches!(chars.next(), Some((_, '\\')))
+                                && matches!(chars.next(), Some((_, 'u')))
+                            {
+                                for _ in 0..4 {
+                                    match chars.next() {
+                                        Some((_, h)) if h.is_ascii_hexdigit() => low.push(h),
+                                        _ => break,
+                                    }
+                                }
+                                if low.len() == 4 {
+                                    let second = u32::from_str_radix(&low, 16).unwrap_or(0xFFFD);
+                                    if (0xDC00..=0xDFFF).contains(&second) {
+                                        0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                                    } else {
+                                        // 不是低代理，回退到只处理高位
+                                        chars = save;
+                                        first
+                                    }
+                                } else {
+                                    chars = save;
+                                    first
+                                }
+                            } else {
+                                chars = save;
+                                first
+                            }
+                        } else {
+                            first
+                        }
+                    }
+                };
+                match char::from_u32(cp) {
                     Some(ch) => out.push(ch),
                     None => {
                         return Err(Error::new(ErrorKind::Unsupported, "不支持的 `\\u` 转义")

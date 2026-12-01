@@ -234,8 +234,17 @@ impl<'a> Parser<'a> {
     fn unary(&mut self) -> Result<Expr, Error> {
         match self.peek() {
             Tok::Bang => {
+                // `!` 链此前绕过了 `expr()` 的深度计数：1024 个节点上限要等递归
+                // 返回时才逐个计入，栈已经先溢出了。递归前先记账。
+                self.depth += 1;
+                if self.depth > MAX_DEPTH {
+                    self.depth -= 1;
+                    return Err(self.limit("嵌套层数超过 32"));
+                }
                 self.bump();
-                let inner = self.unary()?;
+                let inner = self.unary();
+                self.depth -= 1;
+                let inner = inner?;
                 self.node()?;
                 Ok(Expr::Not(Box::new(inner)))
             }
@@ -577,6 +586,13 @@ mod tests {
         }
     }
 
+    fn err_of(src: &str) -> Error {
+        match parse(src) {
+            Ok(_) => panic!("应被拒绝：{src}"),
+            Err(e) => e,
+        }
+    }
+
     #[test]
     fn parses_corpus_shapes() {
         ok("item.status.status_id!==0 && item.status.status_id!==1");
@@ -631,9 +647,62 @@ mod tests {
     }
 
     #[test]
+    fn rejects_legacy_octal_literals() {
+        // sloppy mode 的 `0123` 是 83；静默折成十进制 123 会错判
+        for src in ["item.a === 0123", "item.a === 010", "item.a === 077"] {
+            assert_eq!(kind_of(src), ErrorKind::Unsupported, "{src}");
+        }
+        // 普通数字和不带前导零的小数/指数不受影响
+        ok("item.a === 0");
+        ok("item.a === 0.5");
+        ok("item.a === 1e21");
+    }
+
+    #[test]
+    fn escape_error_offset_points_at_backslash() {
+        // `'a\q'`：引号@0、a@1、反斜杠@2
+        assert_eq!(err_of("'a\\q'").offset(), Some(2));
+        // 模板片段：反引号@0、x@1、${1}@2-4、a@5、反斜杠@6
+        assert_eq!(err_of("`x${1}a\\q`").offset(), Some(7));
+        // 多字节字符按字节偏移：`'😀\q'` 反斜杠在 1 + 4 = 5
+        assert_eq!(err_of("'😀\\q'").offset(), Some(5));
+    }
+
+    #[test]
+    fn unsupported_character_shows_char_not_byte() {
+        let e = err_of("中");
+        assert!(e.to_string().contains('中'), "{}", e);
+    }
+
+    #[test]
+    fn accepts_js_number_forms() {
+        ok("item.a === .5");
+        ok("item.a === 0.");
+        ok("item.a === 0.5");
+        ok("item.a === 1e21");
+    }
+
+    #[test]
+    fn accepts_unicode_and_hex_escapes() {
+        ok("'\\x41' === 'A'");
+        ok("'\\uD83D\\uDE00' === '\\u{1F600}'");
+        // 孤立代理仍拒绝（Rust str 表达不了）
+        assert_eq!(kind_of("'\\uD83D' === 'x'"), ErrorKind::Unsupported);
+    }
+
+    #[test]
     fn rejects_too_deep() {
         let deep = format!("{}item.a{}", "(".repeat(40), ")".repeat(40));
         assert_eq!(kind_of(&deep), ErrorKind::Limit);
+    }
+
+    #[test]
+    fn long_not_chain_hits_depth_limit_without_stack_overflow() {
+        // `unary()` 曾绕开深度计数，800 个 `!` 在 debug 构建下直接栈溢出
+        let src = format!("{}item.a", "!".repeat(800));
+        assert_eq!(kind_of(&src), ErrorKind::Limit);
+        // 合法短链仍然可用
+        ok("!!item.a");
     }
 
     #[test]

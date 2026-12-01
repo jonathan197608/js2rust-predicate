@@ -49,6 +49,30 @@
 - 测试：`tests/chain_api.rs` 8 条（外部视角）+ `chain`/`nulls` 模块内 25 条，
   总数 36 → 93；`examples/chain_check.rs` 演示 codegen 侧的完整调用链。
 
+### Fixed（发布审计·收敛轮）
+
+- **长 `!` 链不再栈溢出**：`unary()` 的递归此前绕过 `expr()` 的深度计数，800 个 `!`
+  在 debug 构建下直接 SIGABRT；现在递归前记账，超 32 层回 `Limit`。
+- **`String(n)` 的等距 tie 对齐 ECMAScript**：Rust `{:e}` 在 `771558860699787.3`
+  上给 `.3`、Node 给 `.2`；现在等距时取偶数尾数。影响模板常量折叠、`to_js_string`、`parseInt`。
+- **前导零数字不再静默当十进制**：`0123` 在 sloppy JS 里是八进制 `83`，此前折成 `123`；
+  现在显式回 `Unsupported`。
+- **词法器补齐合法 JS 形式**：`.5` / `0.`、`\x41`、`\u{1F600}`、`\uD83D\uDE00`（代理对）；
+  孤立代理仍报 `Unsupported`。
+- **转义错误偏移修正**：此前按引号/反引号位置起算少 1（`'a\q'` 报 1、实际反斜杠在 2），
+  现按片段起点起算；非 ASCII 不支持字符的错误消息显示字符本身而非 UTF-8 首字节数值。
+- **`nulls` 扫描补齐四种形态**：`void(0)` / `void (0)` / `void 0 === x`、
+  `typeof x == "undefined"`、`typeof (a && b) === 'undefined'`、任意深成员链
+  （去掉 16 记号固定窗口）；字段名 `undefined`/`null` 不再误报；正则直接回 `Unsupported`
+  而不是把内容拆成记号误报。
+- **命名与下标边界**：`_` / `$` / 单非 ASCII 字段名生成 `f_` 前缀（此前生成 `fn _()`）；
+  去重键加长度前缀，`Field("a|r.b")` 与两段 `a`/`b` 不再撞名；
+  Map 上的非规范数字键（`-1` / `1.5` / 超大值）报 `E_MAP_NONCANON_INDEX`，
+  此前会折成 `undefined` 或饱和下标。
+- **MSRV 与发布门禁**：`impl SegType<'_>` 消除 1.85 clippy 告警；
+  CI 增 1.85 作业；publish workflow 用 `cargo publish --dry-run` 做真实验证，
+  并校验 tag 与 `Cargo.toml` 版本一致。
+
 ### Fixed（发布审计）
 
 - **`typeof` 扫描补上括号形态**：`typeof (item.a) === 'undefined'` 与 `(typeof item.a) === 'undefined'`

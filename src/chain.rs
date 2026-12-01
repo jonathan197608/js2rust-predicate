@@ -116,7 +116,7 @@ pub enum SegType<'s> {
     Unknown,
 }
 
-impl<'s> SegType<'s> {
+impl SegType<'_> {
     /// 该段是否可能为 null/undefined。
     pub fn is_nullable(self) -> bool {
         matches!(self, SegType::Optional)
@@ -232,6 +232,9 @@ pub enum Code {
     NonOptOnOptional,
     /// 变量键打在定型 struct 上（`E_DYN_KEY_ON_STRUCT`）
     DynamicKeyOnStruct,
+    /// Map 上的数字常量下标无法用十进制 usize 表达（`E_MAP_NONCANON_INDEX`）：
+    /// `-1` / `1.5` / 超大值在 JS 里是合法字符串键，但 `Step::Index` 会饱和/取整。
+    MapNonCanonicalIndex,
     /// `Object.<string, T>` 的 `T` 不唯一（`E_MAP_VALUE_MIXED`）
     MapValueMixed,
     /// 链上出现非白名单调用（`E_CHAIN_HAS_CALL`）
@@ -250,6 +253,7 @@ impl Code {
         match self {
             Code::NonOptOnOptional => "E_NONOPT_ON_OPTIONAL",
             Code::DynamicKeyOnStruct => "E_DYN_KEY_ON_STRUCT",
+            Code::MapNonCanonicalIndex => "E_MAP_NONCANON_INDEX",
             Code::MapValueMixed => "E_MAP_VALUE_MIXED",
             Code::ChainHasCall => "E_CHAIN_HAS_CALL",
             Code::NullStrict => "E_NULL_STRICT",
@@ -445,19 +449,38 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
     let mut constant_undefined = false;
 
     for (i, seg) in chain.segs.iter().enumerate() {
-        // 负数、非整数或超出数组下标上界的常量在数组上恒为 undefined（4.1），整条链直接折成常量
-        if let SegKind::ConstIndex(k) = seg.kind {
-            if k.is_nan() || k < 0.0 || k.fract() != 0.0 || k >= MAX_ARRAY_INDEX {
-                constant_undefined = true;
-                break;
-            }
-        }
         // 本段要访问的容器：第 0 段是基座，其余是上一段取到的值
         let container_ty = if i == 0 {
             chain.base_ty
         } else {
             chain.segs[i - 1].ty
         };
+        // 负数、非整数或超出数组下标上界的常量在**数组**上恒为 undefined（4.1），
+        // 整条链可直接折成常量。但 `Object.<string, T>` 字典的键是字符串：
+        // `obj[-1]` / `obj[1.5]` 查的是 `"-1"` / `"1.5"`，是合法键，不能折掉。
+        if let SegKind::ConstIndex(k) = seg.kind {
+            match container_ty {
+                SegType::Map(_) => {
+                    // 非规范数字键必须走字符串形式；`Step::Index(usize)` 表达不了
+                    if k.is_nan() || k < 0.0 || k.fract() != 0.0 || k >= MAX_ARRAY_INDEX {
+                        diagnostics.push(
+                            Diagnostic::new(
+                                Code::MapNonCanonicalIndex,
+                                format!("字典上的数字键 `{k}` 不是规范数组下标，请改写成字符串键"),
+                            )
+                            .with_segment(i)
+                            .with_suggestion(format!("把 `[{k}]` 改成 `[\"{k}\"]`")),
+                        );
+                    }
+                }
+                _ => {
+                    if k.is_nan() || k < 0.0 || k.fract() != 0.0 || k >= MAX_ARRAY_INDEX {
+                        constant_undefined = true;
+                        break;
+                    }
+                }
+            }
+        }
         let container_nullable = container_ty.is_nullable() || (i == 0 && chain.base_nullable);
 
         if container_nullable && !seg.optional {
@@ -659,6 +682,8 @@ fn chain_key(chain: &Chain<'_>) -> String {
     } else {
         "req"
     });
+    // 基座类型进键：`item.a` 在基座为 Map / 普通 struct 时诊断与生成语义不同。
+    push_type_key(&mut out, chain.base_ty);
     for seg in chain.segs {
         out.push('|');
         if seg.optional {
@@ -668,6 +693,9 @@ fn chain_key(chain: &Chain<'_>) -> String {
         match seg.kind {
             SegKind::Field(name) => {
                 out.push('.');
+                // 长度前缀：字段名可能含 `|` 等分隔符，裸拼接会让两条不同链撞键
+                // （`Field("a|r.b")` 与 `Field("a")+Field("b")` 曾同键）。
+                out.push_str(&format!("{}:", name.len()));
                 out.push_str(name);
             }
             SegKind::ConstIndex(k) => {
@@ -676,6 +704,7 @@ fn chain_key(chain: &Chain<'_>) -> String {
             }
             SegKind::VarIndex { name, ty } => {
                 out.push('$');
+                out.push_str(&format!("{}:", name.len()));
                 out.push_str(name);
                 out.push(':');
                 out.push_str(ty.key());
@@ -737,7 +766,9 @@ fn base_name(chain: &Chain<'_>) -> String {
             SegKind::VarIndex { .. } => out.push_str("at"),
         }
     }
-    if out.is_empty() || out.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+    // `_` 在 Rust 2024 是保留标识符（`fn _() {}` 编译失败）；单个非 ASCII 字符
+    // 经 `snake` 折成 `_` 同理。统一加前缀。
+    if out.is_empty() || out == "_" || out.as_bytes().first().is_some_and(u8::is_ascii_digit) {
         out.insert_str(0, "f_");
     }
     out
@@ -1127,6 +1158,32 @@ mod tests {
     }
 
     #[test]
+    fn map_noncanonical_numeric_key_is_an_error_not_undefined() {
+        for k in [-1.0, 1.5, 1e300] {
+            let segs = [
+                seg("tags", SegType::Map("string"), false),
+                Segment::const_index(k, SegType::Present, false),
+            ];
+            let p = plan(&Chain::item(&segs));
+            assert!(!p.is_constant_undefined(), "map key {k}");
+            assert!(p.has_errors(), "map key {k}");
+            assert_eq!(
+                p.diagnostics()[0].code(),
+                Code::MapNonCanonicalIndex,
+                "map key {k}"
+            );
+        }
+        // 规范数字键仍走 Index
+        let ok = [
+            seg("tags", SegType::Map("string"), false),
+            Segment::const_index(2.0, SegType::Present, false),
+        ];
+        let p = plan(&Chain::item(&ok));
+        assert!(!p.has_errors());
+        assert_eq!(p.steps()[1], Step::Index(2));
+    }
+
+    #[test]
     fn dynamic_key_on_struct_is_error_but_on_map_is_fine() {
         let map_segs = [
             seg("tags", SegType::Map("string"), false),
@@ -1167,9 +1224,10 @@ mod tests {
         ];
         let chains = [Chain::item(&a1), Chain::item(&a2), Chain::item(&dup)];
         let names = assign_names(&chains).unwrap();
-        // 排序按段序列字典序，单段 `a_b` 先拿到基本名
-        assert_eq!(names[1].fn_name(), "a_b");
-        assert_eq!(names[0].fn_name(), "a_b__2");
+        // 排序按去重键字典序：段名带长度前缀后，`a.b`（`1:a|1:b`）排在
+        // `a_b`（`3:a_b`）之前，前者先拿到基本名
+        assert_eq!(names[0].fn_name(), "a_b");
+        assert_eq!(names[1].fn_name(), "a_b__2");
         // 完全相同的链共享一个函数
         assert_eq!(names[2].fn_name(), names[0].fn_name());
         assert_eq!(names[0].js_path(), "item.a.b");
@@ -1198,6 +1256,34 @@ mod tests {
             let names = assign_names(&[Chain::item(&segs)]).unwrap();
             assert_eq!(names[0].fn_name(), want, "字段 {field}");
         }
+    }
+
+    #[test]
+    fn underscore_and_non_identifier_fields_get_prefix() {
+        for field in ["_", "$", "α", "€", ""] {
+            let segs = [seg(field, SegType::Present, false)];
+            let names = assign_names(&[Chain::item(&segs)]).unwrap();
+            let name = names[0].fn_name();
+            assert_ne!(name, "_", "字段 {field}");
+            // 生成名必须是 Rust 合法标识符：非空、非 `_`、首字符非数字
+            assert!(
+                name.starts_with('f') || name.starts_with('_'),
+                "字段 {field} → {name}"
+            );
+            assert!(name.len() > 1, "字段 {field}");
+        }
+    }
+
+    #[test]
+    fn distinct_field_names_do_not_share_name_key() {
+        // `Field("a|r.b")` 与两段 `a` `b` 旧实现撞键，共享函数名
+        let piped = [seg("a|r.b", SegType::Present, false)];
+        let two = [
+            seg("a", SegType::Present, false),
+            seg("b", SegType::Present, false),
+        ];
+        let names = assign_names(&[Chain::item(&piped), Chain::item(&two)]).unwrap();
+        assert_ne!(names[0].fn_name(), names[1].fn_name());
     }
 
     #[test]

@@ -402,7 +402,8 @@ fn const_strict_eq(a: &ConstVal, b: &ConstVal) -> bool {
 /// 复刻 ECMAScript 的两条边界：十进制指数 `>= 21` 或 `<= -7` 时用指数记法
 /// （`1e+21` / `1e-7`），其余用普通的定点记法；`-0` 输出 `"0"`。
 ///
-/// 最短往返的十进制尾数直接取自 Rust 的 `{:e}`，与 JS 的算法一致。
+/// 最短往返的十进制尾数取自 Rust 的 `{:e}`；仅在 tie 时按 ECMAScript 规则
+/// 改取偶数尾数（`js_tie_break`）。
 pub(crate) fn format_num(n: f64) -> String {
     if n.is_nan() {
         return "NaN".to_string();
@@ -418,6 +419,7 @@ pub(crate) fn format_num(n: f64) -> String {
         return "0".to_string();
     }
     let sci = format!("{n:e}");
+    let sci = js_tie_break(n, &sci);
     let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
     if !(-6..=20).contains(&exp) {
@@ -425,6 +427,45 @@ pub(crate) fn format_num(n: f64) -> String {
         return format!("{mant}e{sign}{}", exp.abs());
     }
     plain_from_scientific(mant, exp)
+}
+
+/// ECMAScript `Number::toString` 在最短往返尾数有两个等距候选时取偶数结尾，
+/// Rust 的 `{:e}` 会取较大的那个（实测 `771558860699787.3` 的 f64 实际值
+/// 与 `.2` / `.3` 等距，Node 给 `.2`、Rust 给 `.3`）。
+///
+/// 只在「末位为奇数、相邻偶数候选同样往返到 `n`」时改写，其余情况原样返回。
+fn js_tie_break(n: f64, sci: &str) -> String {
+    let Some((mant, exp)) = sci.split_once('e') else {
+        return sci.to_string();
+    };
+    let (sign, rest) = match mant.strip_prefix('-') {
+        Some(r) => ("-", r),
+        None => ("", mant),
+    };
+    let digits: String = rest.chars().filter(|c| *c != '.').collect();
+    let Some(&last) = digits.as_bytes().last() else {
+        return sci.to_string();
+    };
+    if !last.is_ascii_digit() || (last - b'0') % 2 == 0 {
+        return sci.to_string();
+    }
+    for cand in [(last - b'0').saturating_sub(1), (last - b'0') + 1] {
+        if cand > 9 || cand % 2 != 0 {
+            continue;
+        }
+        // `last` 已保证末位是 ASCII 数字，digits 全为 ASCII，切片不会越界
+        let (head, _) = digits.split_at(digits.len() - 1);
+        let d = format!("{head}{}", (b'0' + cand) as char);
+        let candidate = if d.len() == 1 {
+            format!("{sign}{d}e{exp}")
+        } else {
+            format!("{sign}{}.{}e{exp}", &d[..1], &d[1..])
+        };
+        if candidate.parse::<f64>().ok() == Some(n) {
+            return candidate;
+        }
+    }
+    sci.to_string()
 }
 
 /// 把 `1.5e3` 形态的尾数展开成定点记法（只在 `-6 <= exp <= 20` 时调用）。
@@ -508,6 +549,8 @@ mod tests {
             (1e300, "1e+300"),
             (1e-300, "1e-300"),
             (0.1 + 0.2, "0.30000000000000004"),
+            // Rust `{:e}` 给 `.3`、Node 给 `.2` 的等距 tie
+            (771558860699787.3, "771558860699787.2"),
         ];
         for (n, want) in cases {
             assert_eq!(format_num(n), want, "String({n})");

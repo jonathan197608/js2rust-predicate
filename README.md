@@ -97,7 +97,11 @@ impl<'a, 'x: 'a> Data<'a> for AnyVal<'x> { /* ... */ }
 **明确不支持**，编译期返回 `ErrorKind::Unsupported` 并给 `offset`：
 
 正则、循环、函数声明、赋值语句、`new`、`Date`、`Math`、`typeof`、可选调用 `f?.()`、
-`map`/`filter`/`reduce`、白名单之外的任何方法、对象字面量、`instanceof`、`in`。
+`map`/`filter`/`reduce`、白名单之外的任何方法、对象字面量、`instanceof`、`in`、
+前导零数字（legacy octal，如 `0123`）、孤立代理 `\uXXXX`、除法 `/`。
+
+数字字面量支持 `.5` / `0.` / 十进制与指数形式；字符串转义支持 `\n` `\r` `\t` `\b` `\f` `\0`
+`\\` `\'` `\"` \`\\\` `\/` `\$`、`\xHH`、`\uXXXX`、`\u{...}` 与代理对（如 `\uD83D\uDE00`）。
 
 ## 语义表
 

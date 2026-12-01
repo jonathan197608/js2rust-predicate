@@ -17,11 +17,8 @@
 //! ```
 
 use crate::chain::{Code, Diagnostic};
-use crate::error::Error;
+use crate::error::{Error, ErrorKind};
 use crate::lexer::{Lexer, Op, Tok};
-
-/// `typeof` 之后最多看这么多记号（够容纳 `item.a.b.c.d` 这类深链）。
-const MAX_TYPEOF_LOOKAHEAD: usize = 16;
 
 /// 空值判别的形态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,6 +96,13 @@ pub enum NullMode {
 /// 错误——这类源码本来也进不了定型模式，调用方应在传入前筛掉。
 pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
     let tokens = Lexer::new(src).tokenize()?;
+    // 正则在词法器里被拆成 `/` 除法记号，内容会被逐记号误报（`/undefined === null/`
+    // 会报两条严格判别）。契约内语法本来就不含正则/除法，遇到直接拒绝。
+    if let Some(t) = tokens.iter().find(|t| matches!(t.tok, Tok::Op(Op::Slash))) {
+        return Err(
+            Error::new(ErrorKind::Unsupported, "正则与除法不在契约内").with_offset(t.offset)
+        );
+    }
     let mut out: Vec<NullCompare> = Vec::new();
 
     for (i, t) in tokens.iter().enumerate() {
@@ -107,41 +111,46 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
             Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3) | Tok::Op(Op::Eq2) | Tok::Op(Op::Ne2) => {
                 let strict = matches!(tok, Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3));
                 match tokens.get(i + 1).map(|t| &t.tok) {
-                    Some(Tok::Ident("null")) => {
-                        record(
-                            &mut out,
-                            t.offset,
-                            if strict {
-                                NullForm::StrictNull
-                            } else {
-                                NullForm::LooseNull
-                            },
-                        );
-                    }
-                    Some(Tok::Ident("undefined")) => {
-                        record(
-                            &mut out,
-                            t.offset,
-                            if strict {
-                                NullForm::StrictUndefined
-                            } else {
-                                NullForm::LooseUndefined
-                            },
-                        );
-                    }
-                    // `=== void 0`
+                    Some(Tok::Ident("null")) => record(
+                        &mut out,
+                        t.offset,
+                        if strict {
+                            NullForm::StrictNull
+                        } else {
+                            NullForm::LooseNull
+                        },
+                    ),
+                    Some(Tok::Ident("undefined")) => record(
+                        &mut out,
+                        t.offset,
+                        if strict {
+                            NullForm::StrictUndefined
+                        } else {
+                            NullForm::LooseUndefined
+                        },
+                    ),
+                    // `=== void 0` / `=== void(0)` / `=== void (0)`
                     Some(Tok::Ident("void")) if strict => {
-                        if let Some(Tok::Num(n)) = tokens.get(i + 2).map(|t| &t.tok) {
-                            if *n == 0.0 {
-                                record(&mut out, t.offset, NullForm::VoidZero);
-                            }
+                        let mut j = i + 2;
+                        if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::LParen)) {
+                            j += 1;
+                        }
+                        if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::Num(n)) if *n == 0.0) {
+                            record(&mut out, t.offset, NullForm::VoidZero);
                         }
                     }
                     _ => {}
                 }
             }
-            // `null === x` / `undefined !== x` 这类左值写法
+            // `null === x` / `void 0 === x` 这类左值写法；字段名叫 `null`/`undefined`
+            // 不算判别（`item.undefined === null` 里 `undefined` 是属性名）
             Tok::Ident("null") | Tok::Ident("undefined") => {
+                if matches!(
+                    i.checked_sub(1).and_then(|j| tokens.get(j)).map(|t| &t.tok),
+                    Some(Tok::Dot | Tok::OptDot)
+                ) {
+                    continue;
+                }
                 let is_null = matches!(tok, Tok::Ident("null"));
                 let offset = tokens.get(i + 1).map_or(t.offset, |n| n.offset);
                 match tokens.get(i + 1).map(|t| &t.tok) {
@@ -166,21 +175,40 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                     _ => {}
                 }
             }
-            // `typeof x === "undefined"`：往后找同层级的 `=== "undefined"`
+            // `void 0 === x`：左值侧的 void 形态
+            Tok::Ident("void") => {
+                let mut j = i + 1;
+                if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::LParen)) {
+                    j += 1;
+                }
+                if !matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::Num(n)) if *n == 0.0) {
+                    continue;
+                }
+                j += 1;
+                if matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::RParen)) {
+                    j += 1;
+                }
+                if matches!(
+                    tokens.get(j).map(|t| &t.tok),
+                    Some(Tok::Op(Op::Eq3 | Op::Ne3))
+                ) {
+                    record(&mut out, tokens[j].offset, NullForm::VoidZero);
+                }
+            }
+            // `typeof x === "undefined"`：往后找同层级的比较符。typeof 结果恒为字符串，
+            // `==`/`!=` 与 `===`/`!==` 语义等价，一并识别。
             Tok::Ident("typeof") => {
-                // 固定窗口会漏判长成员链，也会跨过逗号/逻辑运算误判隔壁表达式。
-                // 括号深度用来区分「typeof 操作数内部的括号」与「包住整个 typeof
-                // 表达式的括号」：`typeof (a) === ...` 与 `(typeof a) === ...` 都要认，
-                // 但 `typeof (a === 'undefined')` 里的 `===` 属于操作数内部，不能认。
+                // 括号深度区分「typeof 操作数内部的括号」与「包住整个 typeof 表达式的
+                // 括号」：`typeof (a) === ...` 与 `(typeof a) === ...` 都要认，但
+                // `typeof (a === 'undefined')` 里的 `===` 属于操作数内部，不能认。
                 let mut depth = 0i32;
-                for k in 1..=MAX_TYPEOF_LOOKAHEAD {
-                    let Some(t) = tokens.get(i + k) else {
-                        break;
-                    };
+                // 长度由词法器决定，不设固定窗口（长成员链不能漏判）。
+                for k in 1..tokens.len().saturating_sub(i) {
+                    let t = &tokens[i + k];
                     match t.tok {
                         Tok::LParen | Tok::LBracket => depth += 1,
                         Tok::RParen | Tok::RBracket => depth = (depth - 1).max(0),
-                        Tok::Op(Op::Eq3) | Tok::Op(Op::Ne3) if depth == 0 => {
+                        Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2) if depth == 0 => {
                             let is_undefined = matches!(
                                 tokens.get(i + k + 1).map(|t| &t.tok),
                                 Some(Tok::Str(s)) if s.as_ref() == "undefined"
@@ -190,12 +218,12 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                             }
                             break;
                         }
-                        Tok::Comma if depth == 0 => break,
-                        Tok::Semi
-                        | Tok::LBrace
-                        | Tok::RBrace
-                        | Tok::Op(Op::AndAnd | Op::OrOr | Op::Assign)
-                        | Tok::Eof => break,
+                        // 边界只在最外层生效；`typeof (a && b) === ...` 里的 `&&`
+                        // 位于 depth=1，不能当成表达式边界。
+                        Tok::Comma | Tok::Op(Op::AndAnd | Op::OrOr | Op::Assign) if depth == 0 => {
+                            break;
+                        }
+                        Tok::Semi | Tok::LBrace | Tok::RBrace | Tok::Eof => break,
                         _ => {}
                     }
                 }
@@ -332,6 +360,54 @@ mod tests {
         let src = "typeof item.a || item.b !== null";
         assert_eq!(scan(src).unwrap().len(), 1); // 右值的 `!== null` 仍应识别
         assert_eq!(scan(src).unwrap()[0].form(), NullForm::StrictNull);
+    }
+
+    #[test]
+    fn void_zero_accepts_parenthesized_and_left_value_forms() {
+        for src in [
+            "item.a === void(0)",
+            "item.a === void (0)",
+            "void 0 === item.a",
+            "void(0) !== item.a",
+        ] {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!(found[0].form(), NullForm::VoidZero, "{src}");
+        }
+    }
+
+    #[test]
+    fn typeof_recognizes_loose_equality_and_nested_logic() {
+        for src in [
+            "typeof item.a == 'undefined'",
+            "typeof item.a != 'undefined'",
+            "typeof (item.a && item.b) === 'undefined'",
+            "typeof ((item.a || item.b)) !== 'undefined'",
+            "typeof item.m0.m1.m2.m3.m4.m5.m6.m7 === 'undefined'",
+        ] {
+            let found = scan(src).unwrap();
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!(found[0].form(), NullForm::TypeofUndefined, "{src}");
+        }
+    }
+
+    #[test]
+    fn property_named_null_or_undefined_is_not_a_check() {
+        for (src, want) in [
+            ("item.undefined === null", NullForm::StrictNull),
+            ("item.null === undefined", NullForm::StrictUndefined),
+        ] {
+            let found = scan(src).unwrap();
+            // 只有右侧的真判别，属性名本身不算
+            assert_eq!(found.len(), 1, "{src}");
+            assert_eq!(found[0].form(), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn regex_is_rejected_instead_of_false_positive() {
+        let err = scan("/undefined === null/").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Unsupported);
     }
 
     #[test]

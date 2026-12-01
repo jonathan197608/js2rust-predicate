@@ -19,8 +19,13 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test
           cargo doc --no-deps
-      - name: 发布前核对打包清单
-        run: cargo package --list
+      - name: tag 与 crate 版本一致
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          test "$tag" = "$version" || { echo "tag $tag != Cargo.toml $version"; exit 1; }
+      - name: 发布预检（真实解包编译）
+        run: cargo publish --dry-run
       - name: 发布
         run: cargo publish
         env:
