@@ -37,10 +37,12 @@ let hit: bool = program.eval(row, Some(params))?;                               
 `.some(c => expr)`、`.indexOf`、`.startsWith`、`.endsWith`（后两者只收一个参数）、`Array.isArray`、`parseInt`；`.length`；仅常量片段的
 模板字面量。
 
-**不支持**（编译期 `Unsupported` + `offset`）：正则、循环、函数声明、赋值、`typeof`、
+**不支持**（编译期 `Unsupported` + `offset`）：正则、循环、函数声明、赋值、`typeof`
+（仅限谓词求值——`nulls` 编译期检查 API 反而要识别 `typeof x === "undefined"` 写法，见下文）、
 `f?.()`、`map`/`filter`/`reduce`、白名单外方法、对象字面量、`instanceof`、`in`、
 前导零八进制（含 `01.5`）、孤立代理 `\uXXXX`、除法以外的算术（`+`、`%`）、
-`Date` 的年月日构造与 `Date.parse`、`Math` 除 `floor` 以外的方法、字符串内字面换行、
+`Date` 的年月日构造与 `Date.parse`、`Math` 除 `floor` 以外的方法、引号字符串内的原始换行
+（模板字面量相反：支持原始换行，CRLF/CR 归一化为 LF）、
 缺分号的多条声明。JS 合法但契约外的写法也会明确报错：
 `0b`/`0o` 前缀、数字分隔符 `_`、嵌套模板字面量、行尾反斜杠续接。
 
@@ -97,7 +99,7 @@ d.getTime()`）正常可用。
 | Date | 对象语义（内部存时刻值）：真值恒真；`==` 与数字/布尔/null/undefined 恒 false，其余 `==` 及 Date/Date `===` 需 ToString/引用身份 → `Unsupported`；`NaN` 参与任何比较均 false；`.getTime()` 只对真正的 Date 值成立（求值期校验） |
 | 算术 | `- * /` 双侧 `ToNumber` 后按 f64 算，`x/0` → `±Inf`、`0/0` → `NaN`；`+` 与 `%` 仍契约外 |
 | `?.` | 某段基座为空 → 整链后续访问全短路成 `undefined`；键缺失只产生 `undefined`，后续段按 JS 抛错；括号 `(item?.a).length` 会打断短路 |
-| 下标 / length | 数字下标按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；`true`/`null`/`undefined` 键按 `ToPropertyKey` 转成字符串；对象自有 `length` 优先；字符串与数组都支持 `["length"]`（按 UTF-16 码元，emoji 计 2） |
+| 下标 / length | 数字下标按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；`true`/`null`/`undefined` 键按 `ToPropertyKey` 转成字符串；对象自有 `length` 优先；行数据中的字符串与数组支持 `["length"]`（按 UTF-16 码元，emoji 计 2）——数组字面量仍只能作 `.includes` 接收者，`[1,2]["length"]` 不可编译 |
 | 边界 | 非 BMP 码元下标（`"😀"[0]`、`"a😀b"[1]` 这类孤立代理）→ `Unsupported`；空基座解引用 → `Runtime`（复刻 TypeError）；极窄数字 tie（`771558860699787.3` → `.3`，Node 为 `.2`）见 CHANGELOG |
 
 逐条单测在 `src/semantics.rs`。
@@ -159,7 +161,10 @@ cargo run -p audit --release -- compare --repo <znpt 仓库>
 ```
 
 `compare` 用 rquickjs 0.6.2（生产 pin 版本）复刻 `directive.rs` 的拼接与逐行
-`eval::<bool>`，比对"值 + 错误类别"。当前：124 条语料 → 107 可编译；30 808 组对拍零差异。
+`eval::<bool>`，比对"值 + 错误类别"。语料随上游仓库演进，数字以
+`cargo run -p audit --release -- compare --repo <znpt 仓库>` 重跑为准；
+2026-12-02 实测：122 条语料 → 114 可编译；33 126 组对拍零差异。
+（corpus 目录已 gitignore，重抽前应清空，避免陈旧文件使计数虚高。）
 
 ## License
 
