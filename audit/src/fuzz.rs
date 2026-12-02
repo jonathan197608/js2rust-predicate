@@ -53,6 +53,12 @@ const ATOMS: &[&str] = &[
     "-Infinity",
     "item.n !== NaN",
     "1 / 0 === Infinity",
+    // 第十四轮补强：数值域 ToPrimitive 与一元负号泛化
+    "Math.floor(item.a)",
+    "Math.floor(item.o)",
+    "-item.s",
+    "-item.a",
+    "item.a - item.n",
     "0",
     "1",
     "-1",

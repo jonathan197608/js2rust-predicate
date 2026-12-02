@@ -2,6 +2,32 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.9] - 2026-12-02
+
+### Fixed（第十四轮审计 · 数值域 ToPrimitive 与一元负号）
+
+- **算术与 `Math.floor` 拒绝数组/对象参数**（级别 2）：JS 里 `[1] - 0` = 1、
+  `[] - 1` = -1、`Math.floor([3.7])` = 3、`Math.floor({})` = NaN（ToPrimitive）；
+  此前一律运行期 `Type`。新增 `to_primitive_number`：数组复用 `array_to_js_string`
+  join（与 `parseInt`/`new Date` 同一路径，引用元素仍 `Unsupported`），对象恒 NaN
+  （`"[object Object]"` 非数字）；`-`/`*`/`/` 双侧与 `Math.floor` 参数统一接入。
+- **一元负号仅支持数字字面量**（级别 3）：`-'5'`、`-null`、`-true`、`-[1]`、
+  `-new Date(0)` 此前编译期拒绝。现在 `-x` ≡ `0 - x`（求值期 ToNumber 取负，
+  与 JS ToNumeric 一致）；`--x` 是递减（需要赋值目标），保持明确拒绝。
+- **`Math.floor` 参数表过严**（级别 3）：JS 里 `Math.floor()` = NaN（零参）、
+  `Math.floor(3.7, 99)` = 3（忽略多余参数）；此前零参与多参均编译期拒绝。
+  与 `parseInt(str, radix)` 不同——那里第二参有真实语义，仍单参白名单。
+
+### Added（审计补强）
+
+- 新增 3 组回归测试（`tests/audit_regressions.rs`，共 22 组）；
+  `audit fuzz` 原子池补 `Math.floor(item.a)`/`-item.s`/`item.a - item.n` 等
+  ToPrimitive 形态。本轮同时核实为一致 25+ 项：ToNumber/parseInt 的行终止符
+  trim（`is_js_space` 实含 `\n\r` U+2028/2029）、NaN 集合 SameValueZero 命中、
+  ±0 互通、indexOf 参数 ToString、`??`/`||` 与比较的优先级、`?.` 只保护紧贴
+  基座（后续段对 null 抛错）、UTF-16 码元序、Date 关系比较 number hint、
+  模板 `undefined`/`null`/`true` 常量插值、`1e999` = Infinity。
+
 ## [0.1.8] - 2026-12-02
 
 ### Fixed（第十三轮审计 · 文档一致性专项，纯文档修订）

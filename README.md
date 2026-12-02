@@ -55,7 +55,7 @@ let hit: bool = program.eval(row, Some(params))?;                               
 `NaN`/`Infinity`/`-Infinity` 常量、
 `Math.floor(x)`、加减乘除 `- * /`。**不支持**：`new Date(y,m,d)` 等多参形态、
 `Date.parse`/`Date.UTC`/`Date.prototype`、`.getTime()` 之外的 Date 方法（`getFullYear` 等）、
-`Math` 除 `floor` 之外的方法、`+`/`%`（时间窗口改用 `- * /` 表达）。
+`Math` 除 `floor` 之外的方法、`+`/`%`（时间窗口改用 `- * /` 表达）。`Math.floor` 的参数可省（= NaN）且忽略多余参数（与 `parseInt(str, radix)` 的单参白名单不同）。
 
 `new Date(str)` 认 `YYYY-M-D[ T]HH:MM[:SS[.mmm]][Z|±HH[:MM]]`：**零填充纯日期**按
 **UTC** 零点（ECMAScript Date-only 形式）；**非零填充纯日期**（`2024-1-1`）与
@@ -97,7 +97,7 @@ d.getTime()`）正常可用。
 | `.startsWith` / `.endsWith` | 只对字符串基座成立；参数按 ToString 收（`2026` → `"2026"`），空串恒真；`.startsWith(x, 2)` 这类第二参数在编译期报 `Unsupported` |
 | `.some` | 回调参数遮蔽外层同名绑定；`null` 与 JS 保留字不能作形参（`undefined` 不是保留字，可以） |
 | Date | 对象语义（内部存时刻值）：真值恒真；`==` 与数字/布尔/null/undefined 恒 false，其余 `==` 及 Date/Date `===` 需 ToString/引用身份 → `Unsupported`；`NaN` 参与任何比较均 false；`.getTime()` 只对真正的 Date 值成立（求值期校验） |
-| 算术 | `- * /` 双侧 `ToNumber` 后按 f64 算，`x/0` → `±Inf`、`0/0` → `NaN`；`+` 与 `%` 仍契约外 |
+| 算术 | `- * /` 双侧走数值域 ToPrimitive（数组 join：`[1]-0` = 1、`[]` → 0；对象恒 NaN）后按 f64 算，`x/0` → `±Inf`、`0/0` → `NaN`；`+` 与 `%` 仍契约外；一元负号支持任意值（`-x` ≡ ToNumber 取负，`--x` 递减仍拒） |
 | `?.` | 某段基座为空 → 整链后续访问全短路成 `undefined`；键缺失只产生 `undefined`，后续段按 JS 抛错；括号 `(item?.a).length` 会打断短路 |
 | 下标 / length | 数字下标按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；`true`/`null`/`undefined` 键按 `ToPropertyKey` 转成字符串；对象自有 `length` 优先；行数据中的字符串与数组支持 `["length"]`（按 UTF-16 码元，emoji 计 2）——数组字面量仍只能作 `.includes` 接收者，`[1,2]["length"]` 不可编译 |
 | 边界 | 非 BMP 码元下标（`"😀"[0]`、`"a😀b"[1]` 这类孤立代理）→ `Unsupported`；空基座解引用 → `Runtime`（复刻 TypeError）；极窄数字 tie（`771558860699787.3` → `.3`，Node 为 `.2`）见 CHANGELOG |

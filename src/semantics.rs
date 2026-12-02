@@ -141,7 +141,7 @@ pub(crate) fn is_js_space(c: char) -> bool {
 ///
 /// Rust 的 `parse::<f64>` 额外接受 `inf`/`infinity`/`nan` 等 JS 不认的写法，
 /// 所以先校验字面量形状，再做解析。
-fn str_to_number(s: &str) -> f64 {
+pub(crate) fn str_to_number(s: &str) -> f64 {
     let t = s.trim_matches(is_js_space);
     if t.is_empty() {
         return 0.0;

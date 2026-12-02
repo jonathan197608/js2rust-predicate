@@ -387,3 +387,52 @@ fn vertical_tab_escape() {
     assert!(truth("'a\\vb'.length === 3"));
     assert!(truth("'\\v' === '\\u{000B}'"));
 }
+
+// ------------------------------------------------- 第十四轮审计（0.1.9）
+
+#[test]
+fn to_primitive_number_in_arith_and_floor() {
+    // 数组 join 后按数字算（JS：`[1] - 0` = 1、`[3.7]` floor = 3）
+    let r = serde_json::json!({ "a": [1], "f": [3.7], "pair": [1, 2] });
+    assert!(run_on("item.a - 0 === 1", &r).unwrap());
+    assert!(run_on("Math.floor(item.f) === 3", &r).unwrap());
+    // `[1,2]` → "1,2" → NaN
+    assert!(!run_on("item.pair - 1 === 0", &r).unwrap());
+    // 空数组 → "" → 0（JS：`[] - 1` = -1）
+    let r = serde_json::json!({ "e": [] });
+    assert!(run_on("item.e - 1 === -1", &r).unwrap());
+    // 对象 → "[object Object]" → NaN
+    let r = serde_json::json!({ "o": {} });
+    assert!(!run_on("item.o * 2 === 0", &r).unwrap());
+    assert!(!run_on("Math.floor(item.o) === 0", &r).unwrap());
+    // 引用元素数组需要完整 ToString → Unsupported
+    let nested = serde_json::json!({ "a": [[1]] });
+    assert_eq!(
+        run_on("Math.floor(item.a) === 1", &nested)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn unary_minus_generalizes_beyond_numeric_literals() {
+    // `-'5'` = -5（ToNumeric 取负）
+    assert!(truth("-'5' === -5"));
+    assert!(truth("-'abc' !== -'abc'")); // NaN
+    assert!(truth("-null === 0"));
+    assert!(truth("-true === -1"));
+    assert!(truth("-undefined !== -undefined")); // NaN
+    assert!(truth("-(new Date(0)) === 0")); // Date 的 number hint
+    // `--x` 是递减，契约外
+    rejects("--item.a", ErrorKind::Unsupported);
+}
+
+#[test]
+fn math_floor_ignores_extra_arguments() {
+    // JS 忽略多余参数：Math.floor(3.7, 99) = 3
+    assert!(truth("Math.floor(3.7, 99) === 3"));
+    // 零参也合法：Math.floor() = NaN（undefined 参数）
+    assert!(truth("Math.floor() !== Math.floor()"));
+    assert!(!truth("Math.floor() === 0"));
+}

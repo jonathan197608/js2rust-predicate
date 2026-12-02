@@ -328,7 +328,27 @@ impl<'a> Parser<'a> {
                     self.node()?;
                     Ok(Expr::Num(f64::NEG_INFINITY))
                 }
-                _ => Err(self.unsupported("只支持负数字面量，不支持算术")),
+                // `--x` 是 JS 的递减（需要赋值目标），明确拒绝，不解析成 -(-x)
+                Some(Tok::Op(Op::Minus)) => Err(self.unsupported("`--x` 是递减运算，契约外")),
+                // 一元负号泛化：`-x` ≡ `0 - x`（求值期走 ToNumber 取负，
+                // `-'5'` → -5、`-null` → 0、`-[1]` → -1，与 JS ToNumeric 一致）
+                _ => {
+                    self.bump();
+                    self.depth += 1;
+                    if self.depth > MAX_DEPTH {
+                        self.depth -= 1;
+                        return Err(self.limit("嵌套层数超过 32"));
+                    }
+                    let inner = self.unary();
+                    self.depth -= 1;
+                    let inner = inner?;
+                    self.node()?;
+                    Ok(Expr::Binary {
+                        op: BinOp::Sub,
+                        lhs: Box::new(Expr::Num(0.0)),
+                        rhs: Box::new(inner),
+                    })
+                }
             },
             _ => self.postfix(),
         }
@@ -646,14 +666,37 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.unsupported("只支持 `Math.floor(x)`")),
         }
-        let args = self.global_args()?;
-        if args.len() != 1 {
-            return Err(self.unsupported("`Math.floor` 只收一个参数"));
-        }
+        // JS 的 Math.floor 只用第一个参数、忽略其余（`Math.floor(3.7, 99)` = 3）；
+        // 与 `parseInt(str, radix)` 不同——那里第二参有真实语义，仍单参白名单。
+        let first = self.floor_args()?;
         self.node()?;
-        Ok(Expr::MathFloor(Box::new(
-            args.into_iter().next().unwrap_or(Expr::Undefined),
-        )))
+        Ok(Expr::MathFloor(Box::new(first)))
+    }
+
+    /// `Math.floor` 的参数表：参数可省（JS `Math.floor()` = NaN，undefined 参数），
+    /// 多余参数解析后丢弃（JS 忽略，`Math.floor(3.7, 99)` = 3）。
+    fn floor_args(&mut self) -> Result<Expr, Error> {
+        if !matches!(self.peek(), Tok::LParen) {
+            return Err(self.syntax("调用缺少 `(`"));
+        }
+        self.bump();
+        // `Math.floor()`：零参 → undefined → NaN
+        let first = if matches!(self.peek(), Tok::RParen) {
+            Expr::Undefined
+        } else {
+            self.expr()?
+        };
+        // 多余参数整体解析一遍（保持语法校验），值不使用
+        while matches!(self.peek(), Tok::Comma) {
+            self.bump();
+            self.node()?;
+            self.expr()?;
+        }
+        if !matches!(self.peek(), Tok::RParen) {
+            return Err(self.syntax("括号未闭合"));
+        }
+        self.bump();
+        Ok(first)
     }
 
     /// `new Date(...)`：0 参取当前时刻、1 参按契约解析，其余形态契约外。

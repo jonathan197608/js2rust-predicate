@@ -80,6 +80,22 @@ fn needs_to_primitive<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
     matches!(v, Val::Arr(_) | Val::Obj(_) | Val::EmptyObj)
 }
 
+/// 数值域的 ToPrimitive（`-`/`*`/`/`、`Math.floor` 的参数转换）。
+///
+/// 数组按 `Array#toString`（join 原始元素，复用 `parseInt`/`new Date` 的同一路径）：
+/// `[]` → `""` → 0、`[1]` → 1、`[1,2]` → `"1,2"` → NaN；引用元素需要完整
+/// ToString → `Unsupported`。对象是 `"[object Object]"`，恒非数字 → NaN
+/// （数据侧字段值不可能携带自定义 `valueOf`，按 JS 普通对象处理）。
+/// 其余类型走 [`semantics::to_number`]（Date 是 time value）。
+fn to_primitive_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Result<f64, Error> {
+    match v {
+        Val::Arr(d) => Ok(semantics::str_to_number(&array_to_js_string(*d)?)),
+        Val::Obj(_) | Val::EmptyObj => Ok(f64::NAN),
+        other => semantics::to_number(other)
+            .ok_or_else(|| type_err("数值转换需要 ToNumber（该类型契约外）")),
+    }
+}
+
 /// 值是否为 JS 引用类型。`Data` 是零分配游标，没有对象身份信息，
 /// 因此两个引用之间的 `===` / `.includes` / `.indexOf` 无法判定（同一引用
 /// 在 JS 为 true，不同引用为 false）。调用方必须显式报 `Unsupported`，
@@ -671,17 +687,16 @@ fn eval_node<'a, D: Data<'a>>(
         }
         Node::MathFloor(inner) => {
             let v = norm(eval_node(inner, cx, slots)?);
-            let n = semantics::to_number(&v)
-                .ok_or_else(|| type_err("`Math.floor` 的参数需要 ToNumber（数组/对象契约外）"))?;
+            // JS：`Math.floor([3.7])` = 3、`Math.floor({})` = NaN（ToPrimitive）
+            let n = to_primitive_number(&v)?;
             Ok(Val::Num(n.floor()))
         }
         Node::Arith { op, lhs, rhs } => {
             let lv = norm(eval_node(lhs, cx, slots)?);
             let rv = norm(eval_node(rhs, cx, slots)?);
-            let a = semantics::to_number(&lv)
-                .ok_or_else(|| type_err("算术左值需要 ToNumber（数组/对象契约外）"))?;
-            let b = semantics::to_number(&rv)
-                .ok_or_else(|| type_err("算术右值需要 ToNumber（数组/对象契约外）"))?;
+            // 数值域 ToPrimitive：`[1] - 0` = 1（join）、`{} * 2` = NaN（对齐 JS）
+            let a = to_primitive_number(&lv)?;
+            let b = to_primitive_number(&rv)?;
             // f64 的 `/` 与 JS 一致：`x/0` → ±Infinity，`0/0` → NaN
             Ok(Val::Num(match op {
                 ArithOp::Sub => a - b,
