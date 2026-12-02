@@ -638,12 +638,13 @@ fn eval_node<'a, D: Data<'a>>(
                     }
                     // `new Date(undefined)` 是 Invalid Date
                     Val::Undefined => f64::NAN,
-                    Val::Arr(_) | Val::Obj(_) | Val::EmptyObj => {
-                        return Err(Error::new(
-                            ErrorKind::Unsupported,
-                            "`new Date(...)` 的数组/对象参数需要 ToPrimitive，契约外".to_string(),
-                        ));
-                    }
+                    // 数组走 ToPrimitive（join 再当字符串解析）：quickjs 实测
+                    // `new Date([])` → NaN、`new Date([1])` → 2001-01-01。
+                    // 引用元素的数组需要完整 ToString → Unsupported（同 parseInt）。
+                    Val::Arr(d) => date::parse(&array_to_js_string(d)?),
+                    // 普通对象 ToPrimitive 是 "[object Object]" → 不可解析 → NaN
+                    // （quickjs 实测 `new Date({})` 为 NaN）。
+                    Val::Obj(_) | Val::EmptyObj => f64::NAN,
                     // 短路哨兵已在上面归一成 undefined
                     Val::ShortCircuit => f64::NAN,
                 },

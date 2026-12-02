@@ -44,20 +44,27 @@ let hit: bool = program.eval(row, Some(params))?;                               
 缺分号的多条声明。JS 合法但契约外的写法也会明确报错：
 `0b`/`0o` 前缀、数字分隔符 `_`、嵌套模板字面量、行尾反斜杠续接。
 
-数字支持 `.5`/`0.`/十进制/指数；字符串转义支持 `\n \r \t \b \f \0 \\ \' \" \/ \$`、
+数字支持 `.5`/`0.`/十进制/指数；字符串转义支持 `\n \r \t \v \b \f \0 \\ \' \" \/ \$`、
 `\xHH`、`\uXXXX`、`\u{...}` 与代理对（如 `\uD83D\uDE00`）。
 
-日期与算术（0.1.5 起；0.1.6 修正 Date 对象语义与 TimeClip）：
+日期与算术（0.1.5 起；0.1.6 修正 Date 对象语义与 TimeClip；0.1.7 对齐 legacy 解析与全局常量）：
 
-**支持**：`new Date()`、`new Date(str|num|Date|null|bool)`、`Date.now()`、`.getTime()`、
+**支持**：`new Date()`、`new Date(str|num|Date|null|bool|数组)`、`Date.now()`、`.getTime()`、
+`NaN`/`Infinity`/`-Infinity` 常量、
 `Math.floor(x)`、加减乘除 `- * /`。**不支持**：`new Date(y,m,d)` 等多参形态、
 `Date.parse`/`Date.UTC`/`Date.prototype`、`.getTime()` 之外的 Date 方法（`getFullYear` 等）、
 `Math` 除 `floor` 之外的方法、`+`/`%`（时间窗口改用 `- * /` 表达）。
 
-`new Date(str)` 只认 ISO 形态 `YYYY-MM-DD[ T]HH:MM[:SS[.mmm]][Z|±HH:MM]`：
-纯日期按 **UTC** 零点，带时间且无时区后缀按 **`+08:00`**，`Z`/`±HH:MM` 生效，
-秒以下截断到毫秒（任意位数只取前 3 位）；空串、非 ISO、非法日历日（如
-`2024-02-30`）→ `NaN`，此后比较恒 `false`（fail-closed）。
+`new Date(str)` 认 `YYYY-M-D[ T]HH:MM[:SS[.mmm]][Z|±HH[:MM]]`：**零填充纯日期**按
+**UTC** 零点（ECMAScript Date-only 形式）；**非零填充纯日期**（`2024-1-1`）与
+**带时间**且无时区后缀按 **`+08:00`**（对齐 quickjs legacy 路径）；`Z`/`±HH:MM`
+生效；`24:00:00` 滚动次日零点；小数秒任意位数截断（只取前 3 位）。斜杠
+（`2024/01/01`、`01/02/2024`）、单值年份、自然语言属实现相关 legacy 解析，
+契约外取 `NaN`；空串、非法日历日（如 `2024-02-30`）→ `NaN`，此后比较恒
+`false`（fail-closed）。
+
+`NaN` / `Infinity` / `-Infinity` 全局数值常量可用（`item.x !== NaN`、`1/0 ===
+Infinity`）；遮蔽它们（`const NaN = ...`）编译期拒绝。
 
 `Date` 是**对象**，不是毫秒数字：
 
@@ -82,6 +89,7 @@ d.getTime()`）正常可用。
 | 结果类型 | **必须布尔**；完成值是 `undefined`/数字/字符串 → `Runtime`，不做 truthiness 兜底（对齐 rquickjs `eval::<bool>`） |
 | 缺失键 | `undefined`，不等于 `null`；`undefined !== 0` 为 true，`null == undefined` 为 true |
 | `params` 缺省 | 等价于 `{}`，不是 `undefined` |
+| `NaN`/`Infinity` | 全局数值常量；`x === NaN` 恒 false；引用元素数组的 `new Date`/`parseInt` 走 join 后按字符串处理 |
 | `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）。引用之间 `===`（`item.o === item.o`）及数组方法的引用参数 → `Unsupported`（游标无身份信息）；引用与原始值比较恒 false；引用参与 `==` / 关系比较 → `Unsupported`（需 ToPrimitive） |
 | `.includes` / `.indexOf` | 字符串子串 / 数组 `SameValueZero`（`NaN` 命中自身、`±0` 互通）；`.indexOf` 未找到 `-1` |
 | `.startsWith` / `.endsWith` | 只对字符串基座成立；参数按 ToString 收（`2026` → `"2026"`），空串恒真；`.startsWith(x, 2)` 这类第二参数在编译期报 `Unsupported` |

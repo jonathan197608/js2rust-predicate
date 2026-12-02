@@ -603,6 +603,7 @@ fn decode_escapes(raw: &str, offset: usize, normalize_newlines: bool) -> Result<
             'n' => out.push('\n'),
             'r' => out.push('\r'),
             't' => out.push('\t'),
+            'v' => out.push('\u{000B}'),
             'b' => out.push('\u{0008}'),
             'f' => out.push('\u{000C}'),
             '0' => {

@@ -293,3 +293,97 @@ fn null_scan_allows_division_and_ignores_higher_precedence() {
     let diags = nulls::check("item.a / 2 === null", NullMode::Merge).expect("可扫描");
     assert_eq!(diags.len(), 1);
 }
+
+// ------------------------------------------------- 第十二轮审计（0.1.7）
+
+#[test]
+fn date_only_parsing_accepts_one_or_two_digit_month_day() {
+    // quickjs/V8 的非零填充 date-only 走 legacy 路径，按部署时区 +08:00 解释
+    // （零填充按 UTC）：2024-01-01 的 UTC 午夜是 1704067200000，+08 零点是 -28800000
+    let _ = serde_json::json!({});
+    for t in ["2024-1-01", "2024-01-1", "2024-1-1"] {
+        let r = serde_json::json!({ "t": t });
+        assert!(
+            run_on("new Date(item.t).getTime() === 1704038400000", &r).unwrap(),
+            "{t}"
+        );
+    }
+    // 带 ISO 时间的非零填充拒绝（quickjs/Node 一致）
+    let r = serde_json::json!({ "t": "2024-1-1T00:00:00" });
+    assert!(!run_on("new Date(item.t).getTime() > 0", &r).unwrap());
+}
+
+#[test]
+fn midnight_2400_rolls_to_next_day() {
+    assert!(truth(
+        "new Date('2024-01-01T24:00:00').getTime() === new Date('2024-01-02T00:00:00').getTime()"
+    ));
+    assert!(truth(
+        "new Date('2024-01-01T24:00:00Z').getTime() === new Date('2024-01-02T00:00:00Z').getTime()"
+    ));
+    assert!(truth(
+        "new Date('2024-01-02T24:00:00.000').getTime() === 1704211200000"
+    ));
+    // 25 点与 24:01 拒绝
+    assert!(!truth("new Date('2024-01-01T25:00:00') > 0"));
+    assert!(!truth("new Date('2024-01-01T24:01:00') > 0"));
+}
+
+#[test]
+fn legacy_calendar_forms_stay_nan_by_contract() {
+    // 斜杠、MM/DD/YYYY、单值年份、自然语言：契约外（差分软计数清单），保持 NaN
+    let r = serde_json::json!({ "t": "2024/01/01" });
+    assert!(!run_on("new Date(item.t).getTime() > 0", &r).unwrap());
+    let r = serde_json::json!({ "t": "01/02/2024" });
+    assert!(!run_on("new Date(item.t).getTime() > 0", &r).unwrap());
+    let r = serde_json::json!({ "t": "2001" });
+    assert!(!run_on("new Date(item.t).getTime() > 0", &r).unwrap());
+    let r = serde_json::json!({ "t": "Jan 1 2024" });
+    assert!(!run_on("new Date(item.t).getTime() > 0", &r).unwrap());
+}
+
+#[test]
+fn date_new_reference_arguments_follow_to_primitive() {
+    // `new Date([1])` → Array#toString "1" → 单值年份属契约外，取 NaN
+    //（quickjs 会按 legacy 解析成 2001 年，与斜杠形态同列宽容差异）
+    let r = serde_json::json!({ "a": [1] });
+    assert!(!run_on("new Date(item.a).getTime() > 0", &r).unwrap());
+    // `["2024-01-01"]` → "2024-01-01" → UTC 零点（数组 ToPrimitive 真实可用的形态）
+    let r = serde_json::json!({ "a": ["2024-01-01"] });
+    assert!(run_on("new Date(item.a).getTime() === 1704067200000", &r).unwrap());
+    // 空数组 / 空对象 → "" / "[object Object]" → NaN
+    let r = serde_json::json!({ "a": [], "o": {} });
+    assert!(!run_on("new Date(item.a) > 0", &r).unwrap());
+    assert!(!run_on("new Date(item.o) > 0", &r).unwrap());
+    // 引用元素数组需要完整 ToString → Unsupported（同 parseInt）
+    let nested = serde_json::json!({ "a": [[1]] });
+    assert_eq!(
+        run_on("new Date(item.a) > 0", &nested).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn global_number_constants() {
+    let r = serde_json::json!({ "n": 1 });
+    // NaN 参与 === 恒 false（与 JS 一致）
+    assert!(run_on("item.n !== NaN", &r).unwrap());
+    assert!(!run_on("item.n === NaN", &r).unwrap());
+    assert!(run_on("item.n !== -Infinity", &r).unwrap());
+    // Infinity 常量
+    assert!(truth("1 / 0 === Infinity"));
+    assert!(truth("0 - 1 / 0 === -Infinity"));
+    assert!(truth("Infinity > 1700000000000"));
+    // parseInt 產生 NaN 后与常量比较
+    assert!(!truth("parseInt('x') === NaN"));
+    // 遮蔽 NaN/Infinity 属契约外（不能声明）
+    rejects("const NaN = 1; NaN === 1", ErrorKind::Syntax);
+    rejects("const Infinity = 1", ErrorKind::Syntax);
+}
+
+#[test]
+fn vertical_tab_escape() {
+    // `\v` 是 JS 合法转义（U+000B）
+    assert!(truth("'a\\vb'.length === 3"));
+    assert!(truth("'\\v' === '\\u{000B}'"));
+}

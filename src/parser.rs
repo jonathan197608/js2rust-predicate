@@ -321,6 +321,13 @@ impl<'a> Parser<'a> {
                     self.node()?;
                     Ok(Expr::Num(v))
                 }
+                // `-Infinity`：一元负号作用于全局常量
+                Some(Tok::Ident("Infinity")) => {
+                    self.bump();
+                    self.bump();
+                    self.node()?;
+                    Ok(Expr::Num(f64::NEG_INFINITY))
+                }
                 _ => Err(self.unsupported("只支持负数字面量，不支持算术")),
             },
             _ => self.postfix(),
@@ -537,6 +544,15 @@ impl<'a> Parser<'a> {
             "undefined" => {
                 self.bump();
                 Ok(Expr::Undefined)
+            }
+            // JS 全局只读数值常量（可作普通值比较：`x !== NaN`、`1/0 === Infinity`）
+            "NaN" => {
+                self.bump();
+                Ok(Expr::Num(f64::NAN))
+            }
+            "Infinity" => {
+                self.bump();
+                Ok(Expr::Num(f64::INFINITY))
             }
             "item" => {
                 self.bump();
@@ -824,7 +840,13 @@ fn is_reserved_word(name: &str) -> bool {
 }
 
 fn is_reserved_decl_name(name: &str) -> bool {
-    is_reserved_word(name) || matches!(name, "item" | "params" | "parseInt" | "Array")
+    // `NaN`/`Infinity` 是普通全局绑定（不是保留字），JS 允许 `const NaN = 1`；
+    // 但本 crate 把它们当常量折叠，遮蔽后语义不可静态确定，编译期拒绝。
+    is_reserved_word(name)
+        || matches!(
+            name,
+            "item" | "params" | "parseInt" | "Array" | "NaN" | "Infinity"
+        )
 }
 
 #[cfg(test)]

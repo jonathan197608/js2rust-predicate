@@ -4,9 +4,10 @@
 //!
 //! - 值域：`Val::Num(f64)`，单位毫秒——不建对象、不做日历字段、不做格式化；
 //! - 构造：`new Date()` / `new Date(str)` / `new Date(num)`；
-//! - 解析：`YYYY-MM-DD[ T]HH:MM[:SS[.mmm]][Z|±HH:MM]`；带时间无时区后缀按 [`TZ_OFFSET_SEC`]，
+//! - 解析：`YYYY-M-D[ T]HH:MM[:SS[.mmm]][Z|±HH[:MM]]`（月/日 1–2 位，date-only
+//!   legacy 对齐 quickjs）；带时间无时区后缀按 [`TZ_OFFSET_SEC`]，
 //!   **纯日期按 UTC**（ECMAScript 的 Date-only 形式；这不是笔误，与 `new Date('2024-01-01')`
-//!   在 V8/quickjs 里的结果一致）；
+//!   在 V8/quickjs 里的结果一致）；`24:00:00.000` 滚动次日零点；
 //! - 不可解析（含空串、非法日历日如 `02-30`）→ `NaN`，比较恒 `false`；
 //! - `Date.now()` 取真实时钟，返回**数字**（不是 Date 对象）；
 //!   `.getTime()` 只对真正的 Date 值成立，`Date.now().getTime()` 在 JS 里是
@@ -64,27 +65,31 @@ pub(crate) fn parse(src: &str) -> f64 {
     parse_parts(src).map_or(f64::NAN, clip)
 }
 
-/// 解析主流程：固定宽度的 `YYYY-MM-DD[ T]HH:MM[:SS[.mmm]][Z|±HH:MM]`。
+/// 解析主流程：`YYYY-M-D[ T]HH:MM[:SS[.mmm]][Z|±HH[:MM]]`。
 ///
-/// 只接受契约内的形态：不认 `YYYY-MM`、不认自然语言、不认负年份与两位年份，
-/// 也不认 `MM/DD/YYYY`——这些在 V8 里会落进实现相关的 legacy 解析，语义不稳定。
+/// 对齐 quickjs/V8 的 date-only legacy 解析：月/日接受 1–2 位（`2024-1-5` 与
+/// `2024-01-05` 等价）；年固定 4 位。时间部分保持 ISO 严格（`2024-1-1T…` 带时间的
+/// 非零填充 quickjs 同样拒绝）。`24:00:00`（仅分秒全零）按规范滚动到次日零点。
+/// 不认 `YYYY-MM`、自然语言、负年份/两位年份、`MM/DD/YYYY`、单值年份——这些在
+/// V8 里落进实现相关的 legacy 解析，语义不稳定，取 `NaN`（差分数值口径见 audit）。
 fn parse_parts(src: &str) -> Option<f64> {
     let s = src.trim();
     let b = s.as_bytes();
-    if b.len() < 10 {
-        return None;
-    }
     let year = digits(b, 0, 4)? as i64;
-    if b[4] != b'-' {
+    if b.get(4) != Some(&b'-') {
         return None;
     }
-    let month = digits(b, 5, 2)? as i64;
-    if b[7] != b'-' {
+    // 月/日各 1–2 位（date-only legacy 对齐），分隔符必须是 `-`；记录是否严格 2 位。
+    // 带时间的非零填充（`2024-1-1T00:00:00`）quickjs/Node 一律拒绝，见下方校验。
+    let (month, p1) = digits_len(b, 5, 2)?;
+    let month = month as i64;
+    if b.get(p1) != Some(&b'-') {
         return None;
     }
-    let day = digits(b, 8, 2)? as i64;
+    let (day, mut i) = digits_len(b, p1 + 1, 2)?;
+    let day = day as i64;
+    let padded_date = p1 == 7 && i == 10;
 
-    let mut i = 10usize;
     let mut hour = 0i64;
     let mut min = 0i64;
     let mut sec = 0i64;
@@ -98,6 +103,11 @@ fn parse_parts(src: &str) -> Option<f64> {
             b'T' | b't' | b' ' => i += 1,
             _ => return None,
         }
+        // 带 ISO 时间时日期部分必须严格零填充（`2024-1-1T00:00:00` quickjs 为 NaN）
+        if !padded_date {
+            return None;
+        }
+        // 时间部分保持严格 2 位（`00`），与 quickjs 带 ISO 时间的行为一致
         hour = digits(b, i, 2)? as i64;
         i += 2;
         if i >= b.len() || b[i] != b':' {
@@ -164,16 +174,46 @@ fn parse_parts(src: &str) -> Option<f64> {
     if day < 1 || day > days_in_month(year, month) {
         return None;
     }
-    if hour > 23 || min > 59 || sec > 59 {
+    // `24:00:00[.000]` 是唯一的合法 24 点形态：exact 次日零点（Node/quickjs 实测
+    // `24:00:00.000` 也滚动）；`24:01`、`24:00:01` 等仍拒绝
+    let midnight_rollover = hour == 24 && min == 0 && sec == 0 && milli == 0;
+    if !midnight_rollover && (hour > 23 || min > 59 || sec > 59) {
         return None;
     }
 
     let days = days_from_civil(year, month, day);
-    let total =
-        days * MS_PER_DAY + hour * MS_PER_HOUR + min * MS_PER_MIN + sec * MS_PER_SEC + milli;
-    // 无时区后缀：带时间按部署时区（+08:00）解释；纯日期按 UTC（ECMAScript Date-only）。
-    let tz = zone.unwrap_or(if has_time { TZ_OFFSET_SEC } else { 0 });
+    let total = if midnight_rollover {
+        (days + 1) * MS_PER_DAY
+    } else {
+        days * MS_PER_DAY + hour * MS_PER_HOUR + min * MS_PER_MIN + sec * MS_PER_SEC + milli
+    };
+    // 无时区后缀的时区判定（对齐 quickjs 的三种路径）：
+    // - 标准 ISO（零填充 date-only）按 UTC（ECMAScript Date-only 形式）；
+    // - **非零填充 date-only**（`2024-1-1`）走 legacy 路径，按**部署时区** +08:00
+    //   （quickjs/Node 实测 `2024-1-01` = 1704038400000 = UTC 午夜 - 8h）；
+    // - 带时间按部署时区 +08:00（但日期部分必须零填充，见上）。
+    let tz = zone.unwrap_or(if has_time || !padded_date {
+        TZ_OFFSET_SEC
+    } else {
+        0
+    });
     Some((total - tz * MS_PER_SEC) as f64)
+}
+
+/// 从 `b[at..]` 读 1–`max` 位十进制数，返回值与消费后的位置；无数字返回 `None`。
+fn digits_len(b: &[u8], at: usize, max: usize) -> Option<(u32, usize)> {
+    let mut i = at;
+    let mut v = 0u32;
+    let mut n = 0usize;
+    while i < b.len() && n < max && b[i].is_ascii_digit() {
+        v = v * 10 + u32::from(b[i] - b'0');
+        i += 1;
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    Some((v, i))
 }
 
 /// 从 `b[at..at+n]` 读 `n` 位十进制数；越界或含非数字返回 `None`。
@@ -252,12 +292,19 @@ mod tests {
             "2024-13-01",
             "2024-00-01",
             "2024-01-00",
-            "2024-01-01T24:00:00",
+            // 24 点只允许分秒全零（滚动次日），25 点与 24:01 拒绝
+            "2024-01-01T25:00:00",
+            "2024-01-01T24:01:00",
             "2024-01-01T08:60:00",
             "2024-01-01T08:00:60",
             "2024-01-01T08",
-            "2024-1-1",
+            // 带时间的非零填充拒绝（quickjs 一致）；date-only 的 1–2 位接受
+            "2024-1-1T00:00:00",
             "01/02/2024",
+            "2024/01/01",
+            "Jan 1 2024",
+            "2001",
+            "1",
             "2024-01",
             "2024-01-01T08:00:00+8:00",
             "2024-01-01T08:00:00Zx",
@@ -265,6 +312,34 @@ mod tests {
         ] {
             assert!(parse(src).is_nan(), "{src}");
         }
+    }
+
+    #[test]
+    fn date_only_accepts_one_or_two_digit_month_day() {
+        // quickjs/V8 的非零填充 date-only 走 legacy 路径，按部署时区 +08:00 解释
+        // （零填充按 UTC）：2024-01-01 UTC 午夜是 1704067200000，
+        // 减 8 小时即 1704038400000。带时间则严格 2 位。
+        assert_eq!(parse("2024-1-01"), 1704038400000.0);
+        assert_eq!(parse("2024-01-1"), 1704038400000.0);
+        assert_eq!(parse("2024-1-1"), 1704038400000.0);
+        assert_eq!(parse("2024-02-9"), parse("2024-02-09") - 28_800_000.0);
+        // 非法值仍拒绝
+        assert!(parse("2024-13-1").is_nan());
+        assert!(parse("2024-1-32").is_nan());
+        assert!(parse("2024--1-1").is_nan());
+        assert!(parse("2024-123-1").is_nan());
+    }
+
+    #[test]
+    fn midnight_2400_rolls_to_next_day() {
+        assert_eq!(parse("2024-01-01T24:00:00"), parse("2024-01-02T00:00:00"));
+        assert_eq!(parse("2024-01-01T24:00:00Z"), parse("2024-01-02T00:00:00Z"));
+        assert_eq!(parse("2023-12-31T24:00:00"), parse("2024-01-01T00:00:00"));
+        // 带毫秒的 24:00:00.000 同样滚动（Node/quickjs 实测一致）
+        assert_eq!(
+            parse("2024-01-01T24:00:00.000"),
+            parse("2024-01-02T00:00:00")
+        );
     }
 
     #[test]

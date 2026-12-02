@@ -16,7 +16,19 @@ use crate::legacy::{Legacy, Outcome};
 
 /// quickjs 的 ISO 解析会接受非法日历日并向后溢出（`2024-02-30` → 3 月 1 日），
 /// 原生侧按 `NaN` 处理（fail-closed，比较恒 false）。这类行单独计数，不算硬差异。
-const LENIENT_DATES: &[&str] = &["2024-02-30", "2023-02-29"];
+/// quickjs 接受而本 crate 契约外取 NaN 的字符串（单列软计数，不算硬差异）：
+/// - 非法日历日：quickjs 向后溢出滚动（`2024-02-30` → 3 月 1 日）；
+/// - 斜杠/单值年份/自然语言：实现相关 legacy 解析（`2024/01/01`、`1`、`Jan 1 2024`），
+///   语义不稳定，契约明确取 NaN（见 README「日期与算术」）。
+const LENIENT_DATES: &[&str] = &[
+    "2024-02-30",
+    "2023-02-29",
+    "2024/01/01",
+    "01/02/2024",
+    "1",
+    "2001",
+    "Jan 1 2024",
+];
 
 const EXPRS: &[&str] = &[
     // 站点形态：绝对阈值
@@ -49,6 +61,13 @@ const EXPRS: &[&str] = &[
     "const d = new Date(item.t); d === 0",
     "const d = new Date(item.t); d.getTime() >= 1700000000000",
     "new Date(item.t) - new Date(item.t) === 0",
+    // 第十二轮：全局数值常量与引用参数 ToPrimitive
+    "item.n !== NaN",
+    "item.n === NaN",
+    "1 / 0 === Infinity",
+    "0 - 1 / 0 === -Infinity",
+    "Infinity > 1700000000000",
+    "new Date(item.s).getTime() > 0",
     // TimeClip：小数毫秒向零取整、-0 归一、越界为 NaN
     "new Date(1.5).getTime() === 1",
     "new Date(-0.5) < 0",
@@ -90,6 +109,20 @@ fn rows() -> Vec<serde_json::Value> {
         json!({ "t": "2024-01-01", "u": "2024-01-01" }),
         json!({ "t": "2024-01-01", "u": "2024-01-02" }),
         json!({ "t": "2024-01-01", "code": "c1" }),
+        // 第十二轮：date-only 非零填充 / T24 滚动 / legacy 宽容清单形态
+        json!({ "t": "2024-1-01" }),
+        json!({ "t": "2024-01-1" }),
+        json!({ "t": "2024-1-1" }),
+        json!({ "t": "2024-1-1T00:00:00" }),
+        json!({ "t": "2024-01-01T24:00:00" }),
+        json!({ "t": "2024-01-01T24:01:00" }),
+        json!({ "t": "2024/01/01" }),
+        json!({ "t": "01/02/2024" }),
+        json!({ "t": "Jan 1 2024" }),
+        json!({ "t": 1.5 }),
+        json!({ "n": 1, "s": "2024-01-01" }),
+        json!({ "n": null, "s": "" }),
+        json!({ "n": 0, "s": "abc" }),
     ]
 }
 

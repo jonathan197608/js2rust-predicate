@@ -2,6 +2,41 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.7] - 2026-12-02
+
+### Fixed（第十二轮审计 · legacy 日期解析与常量缺口）
+
+- **非零填充 date-only 日期静默误判**（P1 方案 A 对齐）：`2024-1-01`/`2024-01-1`/
+  `2024-1-1` 走 quickjs/V8 的 legacy 路径（有效时刻），此前按 NaN 处理导致谓词静默
+  翻转。现在接受 1–2 位月/日，并按 legacy 语义以**部署时区 +08:00** 解释（非零填充
+  不适用 ECMAScript 的 date-only UTC 规则；quickjs 实测 `2024-1-01` =
+  1704038400000 = 零填充值 − 8h）。带 ISO 时间时日期部分仍必须零填充
+  （`2024-1-1T00:00:00` 双引擎一致拒绝）。
+- **`24:00:00` 被拒**：ISO 允许 exact-midnight 滚动次日（`24:00:00`/`24:00:00.000`
+  Node 与 quickjs 实测均接受）。现在同样滚动；`24:01`、`25:00` 等仍拒绝。
+- **`new Date(数组/对象)` 无条件 `Unsupported`**：数组参数现在走 ToPrimitive（与
+  `parseInt` 同一 join 路径）：`new Date(["2024-01-01"])` 正常解析、`new Date([])`
+  → NaN、引用元素数组 → `Unsupported`；对象 → NaN（quickjs 实测 `new Date({})`）。
+- **`NaN`/`Infinity`/`-Infinity` 标识符被拒**：JS 全局只读数值常量，现在可作普通值
+  （`item.x !== NaN`、`1/0 === Infinity`、`-Infinity` 走一元负号 + 常量）；声明遮蔽
+  （`const NaN = 1`）编译期拒绝。
+- **`\v` 转义缺失**：`'a\vb'`（U+000B）此前编译期 `Unsupported`，现在支持。
+
+### Changed（契约明确化）
+
+- 斜杠日期（`2024/01/01`、`01/02/2024`）、单值年份（`"1"`、`"2001"`）、自然语言
+  （`Jan 1 2024`）明确为契约外取 `NaN`（实现相关 legacy 解析，语义不稳定），
+  计入 audit 差分软计数清单并在 README 列明。
+
+### Added（审计补强）
+
+- `audit dates` 扩到 33 条表达式 × 39 行 × 2 组 params = 2574 组（非零填充、T24、
+  legacy 清单、NaN/Infinity、数组 ToPrimitive），`TZ=Asia/Shanghai` 下硬差异 0；
+  LENIENT 软计数清单从 2 项扩到 7 项。
+- `audit fuzz` 原子池补 `NaN`/`Infinity`/`-Infinity` 与常量比较形态；
+  多种子 4000×8 静默差异 0。
+- 新增 6 组回归测试（`tests/audit_regressions.rs`）、3 组 date 单测。
+
 ## [0.1.6] - 2026-12-02
 
 ### Fixed（第十一轮审计 · Date 对象模型与值模型降维泄漏）

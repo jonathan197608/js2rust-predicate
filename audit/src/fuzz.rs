@@ -47,6 +47,12 @@ const ATOMS: &[&str] = &[
     "parseInt(item.arr)",
     "item.a?.includes(item.b)",
     "item.a?.[item.b]",
+    // 第十二轮补强：全局数值常量与字符串转义
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "item.n !== NaN",
+    "1 / 0 === Infinity",
     "0",
     "1",
     "-1",
