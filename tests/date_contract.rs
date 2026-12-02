@@ -4,7 +4,8 @@
 //!
 //! 1. 解析：`YYYY-MM-DD[ T]HH:MM[:SS[.mmm]][Z|±HH:MM]`，无后缀按 `+08:00`；
 //! 2. 不可解析（空串、非法日历日）→ `NaN`，所有比较恒 `false`；
-//! 3. `.getTime()` 只允许作用于 Date 表达式，`item.a.getTime()` 编译期就拒绝；
+//! 3. `.getTime()` 只接受真正的 Date 值：参数形态编译期拒绝，基座类型在求值期校验
+//!    （`item.a.getTime()`、`Date.now().getTime()` 求值抛 Type 错误，不静默返回数字）；
 //! 4. 契约外形态（`Date.parse`、`new Date(y,m,d)`、`Date['now']`）显式 `Unsupported`。
 //!
 //! 负号偏移与 13 小时差那类边界在 `src/date.rs` 的单测里覆盖。
@@ -144,11 +145,24 @@ fn row_and_params_are_parsed_individually() {
 
 #[test]
 fn get_time_only_on_date_expressions() {
-    unsupported("item.a.getTime() > 0");
-    unsupported("params.t.getTime() > 0");
+    // 参数形态是静态可见的，编译期直接拒绝
     unsupported("new Date().getTime(1) > 0");
-    // 数字不是 Date：JS 会抛 TypeError，这里编译期就拒绝，避免静默恒等
-    unsupported("(1).getTime() > 0");
+
+    // 基座类型要执行期才知道（可能来自行数据或局部变量别名），
+    // 所以这些写法可以编译，但求值必须抛 Type 错误而不是静默返回时间戳。
+    let row = serde_json::json!({});
+    for src in [
+        "item.a.getTime() > 0",
+        "params.t.getTime() > 0",
+        "(1).getTime() > 0",
+        "Date.now().getTime() > 0",
+    ] {
+        let err = run(src, &row).expect_err(&format!("{src} 应求值报错"));
+        assert_eq!(err.kind(), ErrorKind::Type, "{src}");
+    }
+
+    // 真正的 Date 值（含局部变量别名）则应求值成功
+    assert!(truth("const d = new Date(0); d.getTime() === 0"));
 }
 
 #[test]

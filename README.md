@@ -1,7 +1,7 @@
 # js2rust-predicate
 
 把 GraphQL 指令里那种小型、无副作用的 JS 谓词（`@filter(js: "...")`）在编译期转成纯 Rust
-求值器：无 JS 引擎、零依赖、每行零分配。
+求值器：无 JS 引擎、零依赖；常见谓词形态热路径零分配（见「性能」的限定）。
 
 zero dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 · MSRV 1.85
 
@@ -47,18 +47,33 @@ let hit: bool = program.eval(row, Some(params))?;                               
 数字支持 `.5`/`0.`/十进制/指数；字符串转义支持 `\n \r \t \b \f \0 \\ \' \" \/ \$`、
 `\xHH`、`\uXXXX`、`\u{...}` 与代理对（如 `\uD83D\uDE00`）。
 
-日期与算术（0.1.5 起）：
+日期与算术（0.1.5 起；0.1.6 修正 Date 对象语义与 TimeClip）：
 
-**支持**：`new Date()`、`new Date(str|num|null|bool)`、`Date.now()`、`.getTime()`、
+**支持**：`new Date()`、`new Date(str|num|Date|null|bool)`、`Date.now()`、`.getTime()`、
 `Math.floor(x)`、加减乘除 `- * /`。**不支持**：`new Date(y,m,d)` 等多参形态、
 `Date.parse`/`Date.UTC`/`Date.prototype`、`.getTime()` 之外的 Date 方法（`getFullYear` 等）、
 `Math` 除 `floor` 之外的方法、`+`/`%`（时间窗口改用 `- * /` 表达）。
 
 `new Date(str)` 只认 ISO 形态 `YYYY-MM-DD[ T]HH:MM[:SS[.mmm]][Z|±HH:MM]`：
 纯日期按 **UTC** 零点，带时间且无时区后缀按 **`+08:00`**，`Z`/`±HH:MM` 生效，
-秒以下截断到毫秒；空串、非 ISO、非法日历日（如 `2024-02-30`）→ `NaN`，
-此后比较恒 `false`（fail-closed）。`Date` 是对象，故 `d1 === d2` 在 JS 恒 false，
-本 crate 直接编译期拒绝，需改用 `.getTime()` 或关系比较。
+秒以下截断到毫秒（任意位数只取前 3 位）；空串、非 ISO、非法日历日（如
+`2024-02-30`）→ `NaN`，此后比较恒 `false`（fail-closed）。
+
+`Date` 是**对象**，不是毫秒数字：
+
+- 真值恒真（`!new Date(0)` 为 `false`）；
+- `==` 与数字/布尔/null/undefined 比较恒 `false`（`new Date(0) == 0` 为 `false`）；
+  与字符串或 Date 比较需要 `Date.prototype.toString` 或引用身份 → `Unsupported`；
+- `===` 两侧都是 Date 需要引用身份 → `Unsupported`；Date 与原始值类型必不同，恒 `false`；
+- 字符串方法参数/模板插值遇到 Date 一律 fail-closed（默认 ToString 是本地化时间串）；
+  `parseInt(date)` 为 `NaN`；
+- `Date.now()` 返回**整数**毫秒；`new Date(number)` 按 TimeClip 向零取整、`-0` 归一为
+  `+0`，超出 ±8.64e15 视为非法日期。
+
+`.getTime()` 的参数形态在编译期校验（不收参数），基座类型在求值期校验：只有真正的
+Date 值可用，`Date.now().getTime()`、`(1).getTime()`、`item.a.getTime()` 求值抛
+`Type`（JS 为 TypeError），不会静默返回数字；局部变量别名（`const d = new Date(0);
+d.getTime()`）正常可用。
 
 ## 关键语义
 
@@ -70,11 +85,11 @@ let hit: bool = program.eval(row, Some(params))?;                               
 | `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）。引用之间 `===`（`item.o === item.o`）及数组方法的引用参数 → `Unsupported`（游标无身份信息）；引用与原始值比较恒 false；引用参与 `==` / 关系比较 → `Unsupported`（需 ToPrimitive） |
 | `.includes` / `.indexOf` | 字符串子串 / 数组 `SameValueZero`（`NaN` 命中自身、`±0` 互通）；`.indexOf` 未找到 `-1` |
 | `.startsWith` / `.endsWith` | 只对字符串基座成立；参数按 ToString 收（`2026` → `"2026"`），空串恒真；`.startsWith(x, 2)` 这类第二参数在编译期报 `Unsupported` |
-| `.some` | 回调参数遮蔽外层同名绑定；`null`/`undefined`/保留字不能作形参 |
-| Date | 内部按毫秒数数值建模；`NaN` 参与任何比较均 false；`.getTime()` 只允许作用于 `new Date(...)`/`Date.now()`，对其它基座编译期报 `Unsupported`；Date 之间 `===`/`!==` 报 `Unsupported`（JS 为引用比较） |
+| `.some` | 回调参数遮蔽外层同名绑定；`null` 与 JS 保留字不能作形参（`undefined` 不是保留字，可以） |
+| Date | 对象语义（内部存时刻值）：真值恒真；`==` 与数字/布尔/null/undefined 恒 false，其余 `==` 及 Date/Date `===` 需 ToString/引用身份 → `Unsupported`；`NaN` 参与任何比较均 false；`.getTime()` 只对真正的 Date 值成立（求值期校验） |
 | 算术 | `- * /` 双侧 `ToNumber` 后按 f64 算，`x/0` → `±Inf`、`0/0` → `NaN`；`+` 与 `%` 仍契约外 |
 | `?.` | 某段基座为空 → 整链后续访问全短路成 `undefined`；键缺失只产生 `undefined`，后续段按 JS 抛错；括号 `(item?.a).length` 会打断短路 |
-| 下标 / length | 数字下标按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；对象自有 `length` 优先；`.length` 按 UTF-16 码元（emoji 计 2） |
+| 下标 / length | 数字下标按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；`true`/`null`/`undefined` 键按 `ToPropertyKey` 转成字符串；对象自有 `length` 优先；字符串与数组都支持 `["length"]`（按 UTF-16 码元，emoji 计 2） |
 | 边界 | 非 BMP 码元下标（`"😀"[0]`、`"a😀b"[1]` 这类孤立代理）→ `Unsupported`；空基座解引用 → `Runtime`（复刻 TypeError）；极窄数字 tie（`771558860699787.3` → `.3`，Node 为 `.2`）见 CHANGELOG |
 
 逐条单测在 `src/semantics.rs`。
@@ -88,9 +103,14 @@ let hit: bool = program.eval(row, Some(params))?;                               
 
 ## 性能
 
-设计目标 150–400 ns/行。冒烟实测（Apple Silicon，20 万行，4 子句 + `.includes` + `?.`）：
-4 子句混合 **135 ns/行**，单个 `.includes`（3/25/40 元素）**26–33 ns/行**，热路径
-**0 次堆分配**，`compile` 冷编译 **14–29 µs/次**。基准见 `examples/bench.rs`（标准库，无 criterion）。
+设计目标 150–400 ns/行。冒烟实测（Apple Silicon，20 万行，4 子句 + `.includes` + `?.`，
+多次运行取常见区间）：4 子句混合 **120–350 ns/行**，单个 `.includes`（3/25/40 元素）
+**20–75 ns/行**，热路径 **0 次堆分配**，`compile` 冷编译 **10–100 µs/次**（受首次
+调入与系统负载影响，波动较大）。基准见 `examples/bench.rs`（标准库，无 criterion）。
+
+零分配是**热路径**承诺，仅针对示例中的路径/比较/字符串子串形态；对象数字键查找、
+`parseInt(数字)`、数字参与字符串方法等需要 `format_num` 的形态会在求值期分配，
+编译期常量已折叠。
 
 快的原因：编译一次、按行只遍历节点树；`enum Node` + `match` 可内联；常量折叠/路径预绑定/
 字面量数组预建表；字符串借用 + 固定槽位数组。

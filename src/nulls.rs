@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 
 use crate::chain::{Code, Diagnostic};
-use crate::error::{Error, ErrorKind};
+use crate::error::Error;
 use crate::lexer::{Lexer, Op, Seg, Tok};
 
 /// 空值判别的形态。
@@ -95,17 +95,11 @@ pub enum NullMode {
 
 /// 扫描源码里所有的空值判别。
 ///
-/// 输入应当是**谓词表达式**（契约内语法）。整段 JS 会因正则、模板插值等直接返回
-/// 错误——这类源码本来也进不了定型模式，调用方应在传入前筛掉。
+/// 输入应当是**谓词表达式**（契约内语法）。正则不在契约内：词法器会把它拆成
+/// `/` 除法记号，可能产生误报；调用方应在传入前筛掉非契约源码。模板插值里的
+/// 比较也看不到（词法器把模板整体当一个记号）。
 pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
     let tokens = Lexer::new(src).tokenize()?;
-    // 正则在词法器里被拆成 `/` 除法记号，内容会被逐记号误报（`/undefined === null/`
-    // 会报两条严格判别）。契约内语法本来就不含正则/除法，遇到直接拒绝。
-    if let Some(t) = tokens.iter().find(|t| matches!(t.tok, Tok::Op(Op::Slash))) {
-        return Err(
-            Error::new(ErrorKind::Unsupported, "正则与除法不在契约内").with_offset(t.offset)
-        );
-    }
     let mut out: Vec<NullCompare> = Vec::new();
     let mut seen: HashSet<usize> = HashSet::new();
     // 前缀括号深度：原先每个 typeof 都回头重扫 `tokens[..i]`，在
@@ -247,6 +241,10 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                 // 起始深度要算上 typeof **之前**尚未闭合的左括号：`(typeof a ?? b)
                 // === 'undefined'` 里的 `??` 位于 depth=1，不能当成最外层边界。
                 let mut depth = prefix_depth[i];
+                // typeof 的操作数可能以一元运算符开头（`typeof -a`），所以只有
+                // 已经出现过操作数时，后面的二元运算符才说明 typeof 结果被继续
+                // 变换（`typeof a + b === 'undefined'` 不是对 typeof 结果的判别）。
+                let mut seen_operand = false;
                 // 长度由词法器决定，不设固定窗口（长成员链不能漏判）。
                 for k in 1..tokens.len().saturating_sub(i) {
                     let t = &tokens[i + k];
@@ -256,13 +254,32 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                         // 308 ms）。后一个 typeof 的结果与前一个的比较无关，截断。
                         Tok::Ident("typeof") => break,
                         Tok::LParen | Tok::LBracket => depth += 1,
-                        Tok::RParen | Tok::RBracket => depth = (depth - 1).max(0),
+                        Tok::RParen | Tok::RBracket => {
+                            depth = (depth - 1).max(0);
+                            if depth == 0 {
+                                seen_operand = true;
+                            }
+                        }
                         Tok::Op(Op::Eq3 | Op::Ne3 | Op::Eq2 | Op::Ne2) if depth == 0 => {
                             if is_undefined_rhs(&tokens, i + k + 1) {
                                 record(&mut out, &mut seen, t.offset, NullForm::TypeofUndefined);
                             }
                             break;
                         }
+                        // 关系/算术运算符的优先级高于相等，出现后 typeof 结果已经
+                        // 不是比较的左操作数了（`typeof a < b === 'undefined'`）。
+                        Tok::Op(
+                            Op::Plus
+                            | Op::Minus
+                            | Op::Star
+                            | Op::Slash
+                            | Op::Percent
+                            | Op::Lt
+                            | Op::Le
+                            | Op::Gt
+                            | Op::Ge,
+                        ) if depth == 0 && seen_operand => break,
+                        Tok::Ident("in" | "instanceof") if depth == 0 && seen_operand => break,
                         // 边界只在最外层生效；`typeof (a && b) === ...` 里的 `&&`
                         // 位于 depth=1，不能当成表达式边界。
                         // `??` 与 `&&`/`||` 同为逻辑边界：`typeof a ?? b === null`
@@ -273,6 +290,9 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
                             break;
                         }
                         Tok::Semi | Tok::LBrace | Tok::RBrace | Tok::Eof => break,
+                        Tok::Ident(_) | Tok::Num(_) | Tok::Str(_) | Tok::Tpl(_) if depth == 0 => {
+                            seen_operand = true;
+                        }
                         _ => {}
                     }
                 }
@@ -435,13 +455,40 @@ fn is_void_operand(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
 /// RHS 是否是 `"undefined"` 的等价形态：字符串字面量、单字面片段模板、
 /// 或括号包裹的上述形态。
 fn is_undefined_rhs(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
-    match tokens.get(skip_parens(tokens, j)).map(|t| &t.tok) {
+    let r = skip_parens(tokens, j);
+    let matched = match tokens.get(r).map(|t| &t.tok) {
         Some(Tok::Str(s)) => s.as_ref() == "undefined",
         Some(Tok::Tpl(segs)) => {
             matches!(segs.as_slice(), [Seg::Lit(s)] if s.as_ref() == "undefined")
         }
         _ => false,
+    };
+    if !matched {
+        return false;
     }
+    // `'undefined' + x` / `'undefined'.length` / `'undefined'[0]` 等右侧还有
+    // 更高优先级的运算，RHS 不是单纯的字符串字面量，不能算 typeof 判别。
+    !matches!(
+        tokens.get(r + 1).map(|t| &t.tok),
+        Some(
+            Tok::Dot
+                | Tok::OptDot
+                | Tok::LBracket
+                | Tok::LParen
+                | Tok::Ident("in" | "instanceof")
+                | Tok::Op(
+                    Op::Plus
+                        | Op::Minus
+                        | Op::Star
+                        | Op::Slash
+                        | Op::Percent
+                        | Op::Lt
+                        | Op::Le
+                        | Op::Gt
+                        | Op::Ge
+                )
+        )
+    )
 }
 
 #[cfg(test)]
@@ -666,9 +713,31 @@ mod tests {
     }
 
     #[test]
-    fn regex_is_rejected_instead_of_false_positive() {
-        let err = scan("/undefined === null/").unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::Unsupported);
+    fn division_is_allowed_and_regex_is_caller_responsibility() {
+        // 0.1.5 起 `/` 是合法的算术运算符，不能整体拒绝
+        let found = scan("item.a / 2 === null").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].form(), NullForm::StrictNull);
+    }
+
+    #[test]
+    fn typeof_is_not_confused_by_higher_precedence_operators() {
+        for src in [
+            "typeof a < b === 'undefined'",
+            "typeof a > b === 'undefined'",
+            "typeof a + b === 'undefined'",
+            "typeof a - b === 'undefined'",
+            "typeof a === 'undefined' + x",
+            "typeof a === ('undefined' + x)",
+            "typeof a === 'undefined'.length",
+            "typeof a === 'undefined'[0]",
+        ] {
+            assert!(scan(src).unwrap().is_empty(), "{src}");
+        }
+        // 一元负号是 typeof 操作数的一部分，仍应识别
+        let found = scan("typeof -a === 'undefined'").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].form(), NullForm::TypeofUndefined);
     }
 
     #[test]

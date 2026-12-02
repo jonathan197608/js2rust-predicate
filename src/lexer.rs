@@ -128,40 +128,48 @@ impl<'a> Lexer<'a> {
     }
 
     /// 跳过空白与注释，返回是否跨过物理换行（注释内的换行同样算）。
+    ///
+    /// 空白集合跟 ECMAScript 对齐：ASCII 空白之外还包括 NBSP、BOM（U+FEFF）、
+    /// 各类 Unicode 空格；U+2028/U+2029 按行终止符处理（同时结束 `//` 注释）。
     fn skip_trivia(&mut self) -> Result<bool, Error> {
         let mut newline = false;
         loop {
-            match self.peek_byte() {
-                Some(b'\n') | Some(b'\r') => {
+            let Some(ch) = self.peek_char() else {
+                return Ok(newline);
+            };
+            match ch {
+                '\n' | '\r' | '\u{2028}' | '\u{2029}' => {
                     newline = true;
-                    self.pos += 1;
+                    self.pos += ch.len_utf8();
                 }
-                Some(b) if b.is_ascii_whitespace() => self.pos += 1,
-                Some(b'/') if self.peek_at(1) == Some(b'/') => {
-                    // CR-only 行尾（老 Mac 文本）同样要结束注释，否则会把下一行吃进来
-                    while let Some(b) = self.peek_byte() {
-                        self.pos += 1;
-                        if b == b'\n' || b == b'\r' {
+                c if c.is_ascii_whitespace() => self.pos += 1,
+                c if crate::semantics::is_js_space(c) => self.pos += c.len_utf8(),
+                '/' if self.peek_at(1) == Some(b'/') => {
+                    self.pos += 2;
+                    while let Some(c) = self.peek_char() {
+                        self.pos += c.len_utf8();
+                        if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
                             newline = true;
                             break;
                         }
                     }
                 }
-                Some(b'/') if self.peek_at(1) == Some(b'*') => {
+                '/' if self.peek_at(1) == Some(b'*') => {
                     let start = self.pos;
                     self.pos += 2;
                     let mut closed = false;
-                    while self.pos + 1 < self.bytes.len() {
-                        if self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/' {
+                    while self.pos < self.bytes.len() {
+                        if self.bytes[self.pos] == b'*' && self.peek_at(1) == Some(b'/') {
                             self.pos += 2;
                             closed = true;
                             break;
                         }
                         // 块注释跨行同样触发 ASI（规范：注释里的换行算换行）
-                        if matches!(self.bytes[self.pos], b'\n' | b'\r') {
+                        let c = self.peek_char().unwrap_or('\0');
+                        if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
                             newline = true;
                         }
-                        self.pos += 1;
+                        self.pos += c.len_utf8();
                     }
                     if !closed {
                         return Err(Self::err(ErrorKind::Syntax, start, "块注释未闭合"));
@@ -170,6 +178,10 @@ impl<'a> Lexer<'a> {
                 _ => return Ok(newline),
             }
         }
+    }
+
+    fn peek_char(&self) -> Option<char> {
+        self.src[self.pos..].chars().next()
     }
 
     fn peek_byte(&self) -> Option<u8> {
@@ -393,7 +405,7 @@ impl<'a> Lexer<'a> {
         }
         let raw = &self.src[start + 1..self.pos - 1];
         // `raw` 从引号后一位开始，转义的字节偏移基准是 `start + 1`
-        Ok(Tok::Str(lit(raw, start + 1, escaped)?))
+        Ok(Tok::Str(lit(raw, start + 1, escaped, false)?))
     }
 
     fn template(&mut self) -> Result<Tok<'a>, Error> {
@@ -429,9 +441,9 @@ impl<'a> Lexer<'a> {
                             // 注释里的 `}` 不是插值终结符；与 skip_trivia 的规则一致
                             b'/' if self.peek_at(1) == Some(b'/') => {
                                 self.pos += 2;
-                                while let Some(lc) = self.peek_byte() {
-                                    self.pos += 1;
-                                    if lc == b'\n' || lc == b'\r' {
+                                while let Some(lc) = self.peek_char() {
+                                    self.pos += lc.len_utf8();
+                                    if matches!(lc, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
                                         break;
                                     }
                                 }
@@ -500,19 +512,43 @@ fn push_literal<'a>(
     if raw.is_empty() {
         return Ok(());
     }
-    segs.push(Seg::Lit(lit(raw, start, escaped)?));
+    segs.push(Seg::Lit(lit(raw, start, escaped, true)?));
     Ok(())
 }
 
 /// 字面片段：有转义就解码成自有字符串，否则直接借用源码切片。
 ///
 /// 字符串字面量与模板片段共用这一处，避免"解码 / 借用"的分叉写两遍。
-fn lit(raw: &str, offset: usize, escaped: bool) -> Result<Cow<'_, str>, Error> {
+fn lit(
+    raw: &str,
+    offset: usize,
+    escaped: bool,
+    normalize_newlines: bool,
+) -> Result<Cow<'_, str>, Error> {
     if escaped {
-        Ok(Cow::Owned(decode_escapes(raw, offset)?))
+        Ok(Cow::Owned(decode_escapes(raw, offset, normalize_newlines)?))
+    } else if normalize_newlines && raw.contains('\r') {
+        Ok(Cow::Owned(normalize_template_newlines(raw)))
     } else {
         Ok(Cow::Borrowed(raw))
     }
+}
+
+/// 模板字面量的 cooked value 会把原始 CRLF / CR 归一成 LF（转义的 `\r` 不变）。
+fn normalize_template_newlines(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            out.push('\n');
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// 单字符标点。
@@ -545,12 +581,19 @@ fn single_op(b: u8) -> Option<Op> {
 }
 
 /// 解码字符串/模板里的转义序列。
-fn decode_escapes(raw: &str, offset: usize) -> Result<String, Error> {
+fn decode_escapes(raw: &str, offset: usize, normalize_newlines: bool) -> Result<String, Error> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         if c != '\\' {
-            out.push(c);
+            if normalize_newlines && c == '\r' {
+                out.push('\n');
+                if matches!(chars.peek().map(|(_, c)| *c), Some('\n')) {
+                    chars.next();
+                }
+            } else {
+                out.push(c);
+            }
             continue;
         }
         let Some((_, e)) = chars.next() else {
@@ -562,7 +605,19 @@ fn decode_escapes(raw: &str, offset: usize) -> Result<String, Error> {
             't' => out.push('\t'),
             'b' => out.push('\u{0008}'),
             'f' => out.push('\u{000C}'),
-            '0' => out.push('\0'),
+            '0' => {
+                // sloppy JS 的 `\01`..`\07` 是 legacy octal escape；静默解成
+                // NUL + 数字会改写字符串。契约只支持 `\0`，遇到后续八进制位拒绝。
+                // `\08`/`\09` 在 sloppy JS 里就是 NUL + "8"/"9"，保持原样。
+                if matches!(chars.peek().map(|(_, c)| *c), Some('0'..='7')) {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        "legacy octal 转义（`\\0` + 八进制位）不支持",
+                    )
+                    .with_offset(offset + i));
+                }
+                out.push('\0');
+            }
             '\\' => out.push('\\'),
             '\'' => out.push('\''),
             '"' => out.push('"'),

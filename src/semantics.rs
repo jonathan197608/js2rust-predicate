@@ -13,8 +13,8 @@ pub(crate) fn truthy<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
         Val::Bool(b) => *b,
         Val::Num(n) => *n != 0.0 && !n.is_nan(),
         Val::Str(s) => !s.is_empty(),
-        // 数组与对象恒为真（空数组也是 true）
-        Val::Arr(_) | Val::Obj(_) | Val::EmptyObj => true,
+        // 数组、对象与 Date 恒为真（空数组、epoch 0、Invalid Date 也都是对象）
+        Val::Arr(_) | Val::Obj(_) | Val::Date(_) | Val::EmptyObj => true,
     }
 }
 
@@ -110,6 +110,8 @@ pub(crate) fn to_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<f64> {
         Val::Null => Some(0.0),
         Val::Undefined | Val::ShortCircuit => Some(f64::NAN),
         Val::Str(s) => Some(str_to_number(s)),
+        // Date 的 ToNumber（number hint）就是 epoch 毫秒
+        Val::Date(n) => Some(*n),
         // 数组/对象在 JS 里走 ToPrimitive，此处不实现
         Val::Arr(_) | Val::Obj(_) | Val::EmptyObj => None,
     }
@@ -119,7 +121,7 @@ pub(crate) fn to_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<f64> {
 ///
 /// 不能用 `char::is_whitespace`：它多算了 U+0085(NEL)，JS 不把它当空白
 /// （`"\\u00851" == 1` 为 false）。按规范逐个列出 Zs/制表/换行/BOM。
-fn is_js_space(c: char) -> bool {
+pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
         c,
         '\u{0009}' | '\u{000b}' | '\u{000c}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'

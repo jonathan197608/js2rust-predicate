@@ -7,5 +7,5 @@ publish = false
 [dependencies]
 js2rust-predicate = { path = ".." }
 # 只做审计，不发布、不进主包
-rquickjs = "0.6.2"   # 与生产 pin 一致
+rquickjs = "=0.6.2"   # 与生产 pin 一致，锁死补丁版本
 serde_json = "1"

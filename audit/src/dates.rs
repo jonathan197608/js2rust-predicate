@@ -41,6 +41,19 @@ const EXPRS: &[&str] = &[
     // 与其它条件组合
     "item.code !== '' && new Date(item.t) >= new Date(params.begin)",
     "new Date(item.t) >= new Date(params.begin) && new Date(item.t) <= new Date(params.end)",
+    // 第十一轮审计补强：Date 是对象（ToPrimitive 走字符串 hint），不能降成毫秒数
+    "new Date(item.t) == 0",
+    "new Date(item.t) == null",
+    "!!new Date(item.t)",
+    "new Date(item.t).getTime() === new Date(item.t).getTime()",
+    "const d = new Date(item.t); d === 0",
+    "const d = new Date(item.t); d.getTime() >= 1700000000000",
+    "new Date(item.t) - new Date(item.t) === 0",
+    // TimeClip：小数毫秒向零取整、-0 归一、越界为 NaN
+    "new Date(1.5).getTime() === 1",
+    "new Date(-0.5) < 0",
+    "new Date(8640000000000001) > 0",
+    "Math.floor(new Date(item.t).getTime() / 1000) > 1",
 ];
 
 fn is_lenient(row: &serde_json::Value) -> bool {
@@ -70,6 +83,10 @@ fn rows() -> Vec<serde_json::Value> {
         json!({ "t": "2024-01-01", "code": "" }),
         json!({ "t": 0 }),
         json!({ "t": 1704067200000u64 }),
+        json!({ "t": 1.5 }),
+        json!({ "t": -0.5 }),
+        json!({ "t": 8640000000000001u64 }),
+        json!({ "t": true }),
         json!({ "t": "2024-01-01", "u": "2024-01-01" }),
         json!({ "t": "2024-01-01", "u": "2024-01-02" }),
         json!({ "t": "2024-01-01", "code": "c1" }),

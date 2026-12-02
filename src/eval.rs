@@ -97,6 +97,197 @@ fn norm<'a, D: Data<'a>>(v: Val<'a, D>) -> Val<'a, D> {
     }
 }
 
+/// 标准原型上的方法和属性名。
+///
+/// 数据模型只保存自有字段；但 JS 里 `"abc".includes` / `[].map` / `({}).toString`
+/// 取到的是函数。游标没有函数值，若静默返回 `undefined`，漏写 `()` 会静默改变
+/// 谓词结果。这里列出常见原型成员，访问时显式 `Unsupported`；未知字段仍按
+/// JS 的缺失属性返回 `undefined`。
+const OBJECT_PROTO: &[&str] = &[
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+    "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+];
+
+const ARRAY_PROTO: &[&str] = &[
+    "at",
+    "concat",
+    "constructor",
+    "copyWithin",
+    "entries",
+    "every",
+    "fill",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flat",
+    "flatMap",
+    "forEach",
+    "includes",
+    "indexOf",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "map",
+    "pop",
+    "push",
+    "reduce",
+    "reduceRight",
+    "reverse",
+    "shift",
+    "slice",
+    "some",
+    "sort",
+    "splice",
+    "toLocaleString",
+    "toString",
+    "unshift",
+    "values",
+];
+
+const STRING_PROTO: &[&str] = &[
+    "anchor",
+    "at",
+    "big",
+    "blink",
+    "bold",
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "concat",
+    "constructor",
+    "endsWith",
+    "fixed",
+    "fontcolor",
+    "fontsize",
+    "includes",
+    "indexOf",
+    "isWellFormed",
+    "italics",
+    "lastIndexOf",
+    "link",
+    "localeCompare",
+    "match",
+    "matchAll",
+    "normalize",
+    "padEnd",
+    "padStart",
+    "repeat",
+    "replace",
+    "replaceAll",
+    "search",
+    "slice",
+    "small",
+    "split",
+    "startsWith",
+    "strike",
+    "sub",
+    "substr",
+    "substring",
+    "sup",
+    "toLocaleLowerCase",
+    "toLocaleUpperCase",
+    "toLowerCase",
+    "toString",
+    "toUpperCase",
+    "toWellFormed",
+    "trim",
+    "trimEnd",
+    "trimStart",
+    "valueOf",
+];
+
+const NUMBER_PROTO: &[&str] = &[
+    "constructor",
+    "toExponential",
+    "toFixed",
+    "toLocaleString",
+    "toPrecision",
+    "toString",
+    "valueOf",
+];
+
+const BOOLEAN_PROTO: &[&str] = &["constructor", "toString", "valueOf"];
+
+const DATE_PROTO: &[&str] = &[
+    "constructor",
+    "getDate",
+    "getDay",
+    "getFullYear",
+    "getHours",
+    "getMilliseconds",
+    "getMinutes",
+    "getMonth",
+    "getSeconds",
+    "getTime",
+    "getTimezoneOffset",
+    "getUTCDate",
+    "getUTCDay",
+    "getUTCFullYear",
+    "getUTCHours",
+    "getUTCMilliseconds",
+    "getUTCMinutes",
+    "getUTCMonth",
+    "getUTCSeconds",
+    "getYear",
+    "setDate",
+    "setFullYear",
+    "setHours",
+    "setMilliseconds",
+    "setMinutes",
+    "setMonth",
+    "setSeconds",
+    "setTime",
+    "setUTCDate",
+    "setUTCFullYear",
+    "setUTCHours",
+    "setUTCMilliseconds",
+    "setUTCMinutes",
+    "setUTCMonth",
+    "setUTCSeconds",
+    "setYear",
+    "toDateString",
+    "toISOString",
+    "toJSON",
+    "toLocaleDateString",
+    "toLocaleString",
+    "toLocaleTimeString",
+    "toString",
+    "toTimeString",
+    "toUTCString",
+    "valueOf",
+];
+
+fn is_prototype_member<'a, D: Data<'a>>(v: &Val<'a, D>, name: &str) -> bool {
+    match v {
+        Val::Str(_) => STRING_PROTO.contains(&name),
+        Val::Num(_) => NUMBER_PROTO.contains(&name),
+        Val::Bool(_) => BOOLEAN_PROTO.contains(&name),
+        Val::Arr(_) => ARRAY_PROTO.contains(&name),
+        Val::Obj(_) | Val::EmptyObj => OBJECT_PROTO.contains(&name),
+        Val::Date(_) => DATE_PROTO.contains(&name),
+        Val::Undefined | Val::Null | Val::ShortCircuit => false,
+    }
+}
+
+fn prototype_error(name: &str) -> Error {
+    Error::new(
+        ErrorKind::Unsupported,
+        format!("属性 `{name}` 是内置原型方法/属性，本 crate 没有函数值，契约外"),
+    )
+}
+
 /// 读槽位：越界或未初始化都回错误，绝不用下标 panic。
 fn slot_ref<'a, D: Data<'a>>(slots: &[Option<Val<'a, D>>], i: u16) -> Result<Val<'a, D>, Error> {
     slots
@@ -150,9 +341,40 @@ fn to_js_string<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<Cow<'a, str>> {
         Val::Bool(b) => Some(Cow::Borrowed(if *b { "true" } else { "false" })),
         Val::Null => Some(Cow::Borrowed("null")),
         Val::Undefined | Val::ShortCircuit => Some(Cow::Borrowed("undefined")),
+        // Date 的默认 ToPrimitive 是 Date.prototype.toString（含时区/本地化），
+        // 不能降成毫秒数字；字符串方法/模板遇到 Date 一律 fail-closed。
+        Val::Date(_) => None,
         Val::Arr(_) | Val::Obj(_) => None,
         Val::EmptyObj => None,
     }
+}
+
+/// JS `Array.prototype.toString` 的扁平近似：逗号 join 原始元素。
+///
+/// `parseInt` 会先把参数转字符串，而 `[1]` 在 JS 里是 `"1"`。数组里一旦出现
+/// 引用元素（嵌套数组/对象），完整 ToString 需要递归与对象身份，超出契约，
+/// 这里显式 `Unsupported`，不能静默退回 NaN。
+fn array_to_js_string<'a, D: Data<'a>>(d: D) -> Result<String, Error> {
+    let mut out = String::new();
+    for i in 0..d.len() {
+        if i > 0 {
+            out.push(',');
+        }
+        let Some(el) = d.at(i) else { continue };
+        match val_of(el) {
+            Val::Null | Val::Undefined => {}
+            Val::Str(s) => out.push_str(s),
+            Val::Num(n) => out.push_str(&format_num(n)),
+            Val::Bool(b) => out.push_str(if b { "true" } else { "false" }),
+            Val::Date(_) | Val::Arr(_) | Val::Obj(_) | Val::EmptyObj | Val::ShortCircuit => {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "`parseInt` 的数组参数含引用元素，需要完整 ToString，契约外",
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn eval_node<'a, D: Data<'a>>(
@@ -196,8 +418,8 @@ fn eval_node<'a, D: Data<'a>>(
                 Val::EmptyObj => Ok(Val::Undefined),
                 Val::Undefined | Val::Null if *optional => Ok(Val::ShortCircuit),
                 Val::Undefined | Val::Null => Err(runtime("读取 null/undefined 的 `.length`")),
-                // 数字、布尔装箱后没有自有 `length`，取到的是 undefined（不是抛错）
-                Val::Num(_) | Val::Bool(_) => Ok(Val::Undefined),
+                // 数字、布尔、Date 装箱后没有自有 `length`，取到的是 undefined（不是抛错）
+                Val::Num(_) | Val::Bool(_) | Val::Date(_) => Ok(Val::Undefined),
                 Val::ShortCircuit => Ok(Val::ShortCircuit),
             }
         }
@@ -208,6 +430,11 @@ fn eval_node<'a, D: Data<'a>>(
         } => {
             let b = eval_node(base, cx, slots)?;
             if matches!(b, Val::ShortCircuit) {
+                return Ok(Val::ShortCircuit);
+            }
+            // JS 的 `a?.[i]` 在 a 为 nullish 时整链短路，`i` 根本不会求值。
+            // 必须在求值下标之前判空，否则下标里的 TypeError 会泄漏出来。
+            if *optional && matches!(b, Val::Undefined | Val::Null) {
                 return Ok(Val::ShortCircuit);
             }
             let i = eval_node(index, cx, slots)?;
@@ -221,6 +448,10 @@ fn eval_node<'a, D: Data<'a>>(
         } => {
             let b = eval_node(base, cx, slots)?;
             if matches!(b, Val::ShortCircuit) {
+                return Ok(Val::ShortCircuit);
+            }
+            // 同上：`a?.includes(f())` 在 a 为 nullish 时不会求值 f()。
+            if *optional && matches!(b, Val::Undefined | Val::Null) {
                 return Ok(Val::ShortCircuit);
             }
             let a = eval_node(arg, cx, slots)?;
@@ -269,6 +500,10 @@ fn eval_node<'a, D: Data<'a>>(
                     let text = format_num(n);
                     semantics::parse_int(&text)
                 }
+                // `parseInt(new Date(0))` 先转成 Date 字符串（以星期名开头）→ NaN
+                Val::Date(_) => f64::NAN,
+                // JS 的 Array#toString 是逗号 join；只支持原始元素，引用元素 fail-closed
+                Val::Arr(d) => semantics::parse_int(&array_to_js_string(d)?),
                 // JS `parseInt(true)` 先转字符串 "true" 再取数字前缀，得到 NaN
                 _ => f64::NAN,
             };
@@ -315,6 +550,14 @@ fn eval_node<'a, D: Data<'a>>(
             // 引用之间要做身份比较（`item.o === item.o` 在 JS 为 true），
             // 而 Data 游标没有身份信息；静默按 false 会改写语义。
             // 一边是引用、一边是原始值则类型必不同，恒 false，无需拒绝。
+            // Date 同理：编译期只能拒绝 AST 上的 DateNew，局部变量绕过后
+            // 两个日期引用是否相同无法判定，必须 fail-closed。
+            if matches!((&lv, &rv), (Val::Date(_), Val::Date(_))) {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "Date 之间的 `===`/`!==` 需要引用身份，契约外".to_string(),
+                ));
+            }
             if needs_identity(&lv) && needs_identity(&rv) {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
@@ -326,6 +569,21 @@ fn eval_node<'a, D: Data<'a>>(
         Node::LooseEq(l, r) => {
             let lv = norm(eval_node(l, cx, slots)?);
             let rv = norm(eval_node(r, cx, slots)?);
+            // Date 的默认 ToPrimitive 走 Date.prototype.toString（字符串 hint），
+            // 不是数值：`new Date(0) == 0` 在 JS 为 false。Date 与数字/布尔可安全
+            // 判 false；与字符串/Date/数组/对象比较需要真实 Date 字符串或引用身份，
+            // 无法在本 crate 中表达，显式 fail-closed。
+            if matches!(lv, Val::Date(_)) || matches!(rv, Val::Date(_)) {
+                let other = if matches!(lv, Val::Date(_)) { &rv } else { &lv };
+                return match other {
+                    Val::Null | Val::Undefined => Ok(Val::Bool(false)),
+                    Val::Num(_) | Val::Bool(_) => Ok(Val::Bool(false)),
+                    _ => Err(Error::new(
+                        ErrorKind::Unsupported,
+                        "Date 参与 `==`/`!=` 需要 ToPrimitive 或引用身份，契约外".to_string(),
+                    )),
+                };
+            }
             // 数组/对象参与 `==` 要走 ToPrimitive（数组 join、对象 "[object Object]"）。
             // 本 crate 的 Val::Str 只能借用，无法承载 join 出的字符串；静默按 false
             // 处理会错判（`[] == false` 在 JS 为 true），显式报 Unsupported。
@@ -366,6 +624,8 @@ fn eval_node<'a, D: Data<'a>>(
                 None => date::now_ms(),
                 Some(a) => match norm(eval_node(a, cx, slots)?) {
                     Val::Num(n) => date::clip(n),
+                    // `new Date(dateObject)` 按 ES 规范直接复制其 time value
+                    Val::Date(n) => date::clip(n),
                     Val::Str(s) => date::parse(s),
                     // `new Date(null)` 是 epoch 0，`new Date(true)` 是 1
                     Val::Null => 0.0,
@@ -388,15 +648,21 @@ fn eval_node<'a, D: Data<'a>>(
                     Val::ShortCircuit => f64::NAN,
                 },
             };
-            Ok(Val::Num(ms))
+            Ok(Val::Date(ms))
         }
         Node::DateNow => Ok(Val::Num(date::now_ms())),
-        Node::GetTime(inner) => {
-            let v = eval_node(inner, cx, slots)?;
+        Node::GetTime { base, optional } => {
+            let v = eval_node(base, cx, slots)?;
+            if matches!(v, Val::ShortCircuit) {
+                return Ok(Val::ShortCircuit);
+            }
+            if *optional && matches!(v, Val::Undefined | Val::Null) {
+                return Ok(Val::ShortCircuit);
+            }
             match v {
-                // Date 表达式恒为数字；编译期已拒绝其它基座
-                Val::Num(n) => Ok(Val::Num(n)),
-                Val::ShortCircuit => Ok(Val::ShortCircuit),
+                // `.getTime()` 只接受真正的 Date 值；`Date.now()` 是数字，
+                // 在 JS 里调用 `.getTime()` 会抛 TypeError，不能静默返回时间戳。
+                Val::Date(n) => Ok(Val::Num(n)),
                 other => Err(type_err(&format!(
                     "`.getTime()` 的基座不是 Date（得到 {other:?}）"
                 ))),
@@ -455,11 +721,20 @@ fn resolve<'a, D: Data<'a>>(
                 seg.name
             )));
         }
-        v = match v {
-            Val::Obj(d) => d.get(&seg.name).map_or(Val::Undefined, val_of),
-            // 数组/空对象上的具名属性在 JS 里是 undefined（`.length` 另有节点）
-            Val::Arr(_) | Val::EmptyObj => Val::Undefined,
-            // 原始类型装箱后没有业务属性（短路哨兵已在上面拦截）
+        // 对象先查自有字段；没有自有字段时，内置原型成员要 fail-closed
+        // （`item.o.toString` 在 JS 里是函数，不是 undefined）。
+        v = match &v {
+            Val::Obj(d) => match d.get(&seg.name) {
+                Some(x) => val_of(x),
+                None if is_prototype_member(&v, &seg.name) => {
+                    return Err(prototype_error(&seg.name));
+                }
+                None => Val::Undefined,
+            },
+            _ if is_prototype_member(&v, &seg.name) => {
+                return Err(prototype_error(&seg.name));
+            }
+            // 数组/空对象/原始类型上的未知属性在 JS 里是 undefined
             _ => Val::Undefined,
         };
     }
@@ -469,7 +744,11 @@ fn resolve<'a, D: Data<'a>>(
 /// 单段成员访问，`?.` 使基座为空时整链短路（返回哨兵）。
 fn lookup<'a, D: Data<'a>>(v: Val<'a, D>, name: &str, optional: bool) -> Result<Val<'a, D>, Error> {
     match v {
-        Val::Obj(d) => Ok(d.get(name).map_or(Val::Undefined, val_of)),
+        Val::Obj(d) => match d.get(name) {
+            Some(x) => Ok(val_of(x)),
+            None if is_prototype_member(&Val::Obj(d), name) => Err(prototype_error(name)),
+            None => Ok(Val::Undefined),
+        },
         Val::ShortCircuit => Ok(Val::ShortCircuit),
         Val::Undefined | Val::Null => {
             if optional {
@@ -480,9 +759,17 @@ fn lookup<'a, D: Data<'a>>(v: Val<'a, D>, name: &str, optional: bool) -> Result<
                 )))
             }
         }
-        // 原始类型被 JS 装箱后没有业务属性，一律 undefined
-        Val::Str(_) | Val::Num(_) | Val::Bool(_) => Ok(Val::Undefined),
-        Val::Arr(_) | Val::EmptyObj => Ok(Val::Undefined),
+        // 原始类型/数组/Date/空对象：内置原型成员显式失败，未知属性才是 undefined
+        other if is_prototype_member(&other, name) => Err(prototype_error(name)),
+        _ => Ok(Val::Undefined),
+    }
+}
+
+fn object_property<'a, D: Data<'a>>(d: D, key: &str) -> Result<Val<'a, D>, Error> {
+    match d.get(key) {
+        Some(x) => Ok(val_of(x)),
+        None if OBJECT_PROTO.contains(&key) => Err(prototype_error(key)),
+        None => Ok(Val::Undefined),
     }
 }
 
@@ -508,8 +795,15 @@ fn index_into<'a, D: Data<'a>>(
             let key = format_num(n);
             Ok(d.get(&key).map_or(Val::Undefined, val_of))
         }
-        (Val::Obj(d), Val::Str(s)) => Ok(d.get(s).map_or(Val::Undefined, val_of)),
-        // 数组上的字符串键：`"length"` 是元属性，规范数字串是下标，其余是普通属性（undefined）
+        (Val::Obj(d), Val::Str(s)) => object_property(d, s),
+        (Val::Obj(d), Val::Bool(b)) => object_property(d, if b { "true" } else { "false" }),
+        (Val::Obj(d), Val::Null) => object_property(d, "null"),
+        (Val::Obj(d), Val::Undefined) => object_property(d, "undefined"),
+        (Val::Obj(_), Val::Date(_) | Val::Arr(_) | Val::Obj(_) | Val::EmptyObj) => Err(Error::new(
+            ErrorKind::Unsupported,
+            "对象下标是引用类型，需要 ToPropertyKey，契约外".to_string(),
+        )),
+        // 数组上的字符串键：`"length"` 是元属性，规范数字串是下标，其余是普通属性
         (Val::Arr(d), Val::Str(s)) => {
             if s == "length" {
                 return Ok(Val::Num(d.len() as f64));
@@ -519,21 +813,36 @@ fn index_into<'a, D: Data<'a>>(
             // 会在用 `vec[i]` 的适配器上 panic。
             match canonical_index(s) {
                 Some(k) if k < d.len() => Ok(d.at(k).map_or(Val::Undefined, val_of)),
+                _ if ARRAY_PROTO.contains(&s) => Err(prototype_error(s)),
                 _ => Ok(Val::Undefined),
             }
         }
+        // 数组上的 bool/null/undefined/Date 键不是数组下标，数据数组没有自有属性
+        (Val::Arr(_), Val::Bool(_) | Val::Null | Val::Undefined | Val::Date(_)) => {
+            Ok(Val::Undefined)
+        }
+        (Val::Arr(_), Val::Arr(_) | Val::Obj(_) | Val::EmptyObj) => Err(Error::new(
+            ErrorKind::Unsupported,
+            "数组下标是引用类型，需要 ToPropertyKey，契约外".to_string(),
+        )),
         // 字符串下标同样走 ToPropertyKey：规范数字串按 UTF-16 码元取字符
-        (Val::Str(s), Val::Str(idx)) => match canonical_index(idx) {
-            Some(k) => match utf16_char_at(s, k) {
-                Utf16At::Char(c) => Ok(Val::Str(c)),
-                Utf16At::None => Ok(Val::Undefined),
-                Utf16At::Surrogate => Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "非 BMP 字符的 UTF-16 中间码元是孤立代理，无法用 Rust str 表示",
-                )),
-            },
-            None => Ok(Val::Undefined),
-        },
+        (Val::Str(s), Val::Str(idx)) => {
+            if idx == "length" {
+                return Ok(Val::Num(semantics::utf16_len(s) as f64));
+            }
+            match canonical_index(idx) {
+                Some(k) => match utf16_char_at(s, k) {
+                    Utf16At::Char(c) => Ok(Val::Str(c)),
+                    Utf16At::None => Ok(Val::Undefined),
+                    Utf16At::Surrogate => Err(Error::new(
+                        ErrorKind::Unsupported,
+                        "非 BMP 字符的 UTF-16 中间码元是孤立代理，无法用 Rust str 表示",
+                    )),
+                },
+                _ if STRING_PROTO.contains(&idx) => Err(prototype_error(idx)),
+                None => Ok(Val::Undefined),
+            }
+        }
         (Val::Str(s), Val::Num(n)) => {
             if n < 0.0 || n.fract() != 0.0 {
                 return Ok(Val::Undefined);
@@ -548,10 +857,54 @@ fn index_into<'a, D: Data<'a>>(
                 )),
             }
         }
+        (Val::Str(_), Val::Bool(_) | Val::Null | Val::Undefined | Val::Date(_)) => {
+            Ok(Val::Undefined)
+        }
+        (Val::Str(_), Val::Arr(_) | Val::Obj(_) | Val::EmptyObj) => Err(Error::new(
+            ErrorKind::Unsupported,
+            "字符串下标是引用类型，需要 ToPropertyKey，契约外".to_string(),
+        )),
+        // Date 是对象：已知原型成员（如 getTime）是函数，未知属性是 undefined
+        (Val::Date(_), Val::Str(s)) => {
+            if DATE_PROTO.contains(&s) {
+                Err(prototype_error(s))
+            } else {
+                Ok(Val::Undefined)
+            }
+        }
+        (Val::Date(_), Val::Bool(_) | Val::Null | Val::Undefined | Val::Num(_) | Val::Date(_)) => {
+            Ok(Val::Undefined)
+        }
+        (Val::Date(_), Val::Arr(_) | Val::Obj(_) | Val::EmptyObj) => Err(Error::new(
+            ErrorKind::Unsupported,
+            "Date 下标是引用类型，需要 ToPropertyKey，契约外".to_string(),
+        )),
         (Val::Undefined | Val::Null, _) if optional => Ok(Val::ShortCircuit),
         (Val::Undefined | Val::Null, _) => Err(runtime("对 null/undefined 取下标")),
+        (Val::Num(_), Val::Str(s)) => {
+            if NUMBER_PROTO.contains(&s) {
+                Err(prototype_error(s))
+            } else {
+                Ok(Val::Undefined)
+            }
+        }
+        (Val::Bool(_), Val::Str(s)) => {
+            if BOOLEAN_PROTO.contains(&s) {
+                Err(prototype_error(s))
+            } else {
+                Ok(Val::Undefined)
+            }
+        }
+        (Val::EmptyObj, Val::Str(s)) => {
+            if OBJECT_PROTO.contains(&s) {
+                Err(prototype_error(s))
+            } else {
+                Ok(Val::Undefined)
+            }
+        }
+        (Val::Num(_) | Val::Bool(_) | Val::EmptyObj, _) => Ok(Val::Undefined),
         (Val::Arr(_), _) => Err(type_err("数组下标必须是整数")),
-        (Val::EmptyObj, _) => Ok(Val::Undefined),
+        (Val::Str(_), _) => Ok(Val::Undefined),
         _ => Ok(Val::Undefined),
     }
 }

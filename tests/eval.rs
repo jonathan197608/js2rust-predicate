@@ -739,11 +739,14 @@ fn some_callback_param_shadows_roots_and_builtins() {
         ErrorKind::Syntax
     );
     assert_eq!(
-        compile("item.list.some(undefined => undefined === 2)")
+        compile("item.list.some(do => do === 2)")
             .unwrap_err()
             .kind(),
         ErrorKind::Syntax
     );
+    // `undefined` 不是保留字（只是全局属性），可以作为形参名
+    let u = compile("item.list.some(undefined => undefined === 2)").unwrap();
+    assert!(u.eval(row2, None).unwrap());
 }
 
 #[test]

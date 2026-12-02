@@ -88,6 +88,11 @@ pub(crate) enum Val<'a, D: Data<'a>> {
     Arr(D),
     /// 对象游标
     Obj(D),
+    /// Date 对象：只保留 epoch 毫秒（整数），但保留"引用类型"的语义。
+    ///
+    /// 不能直接降成 `Num`：Date 在 JS 里是对象，真值恒真，`===` 比引用，
+    /// `==`/字符串化走 Date 的 `ToPrimitive`；降成数字会静默改写这些上下文。
+    Date(f64),
     /// 空对象（`params` 缺省时的占位：生产端是 `JSON.parse("{}")`）
     ///
     /// 没有对应的数据游标，所有属性读取都得到 `undefined`，与空对象一致。
@@ -109,6 +114,7 @@ impl<'a, D: Data<'a>> std::fmt::Debug for Val<'a, D> {
             Val::Str(s) => write!(f, "{s:?}"),
             Val::Arr(_) => f.write_str("[array]"),
             Val::Obj(_) => f.write_str("{object}"),
+            Val::Date(n) => write!(f, "Date({n})"),
             Val::EmptyObj => f.write_str("{}"),
             Val::ShortCircuit => f.write_str("undefined"),
         }

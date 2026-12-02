@@ -8,10 +8,16 @@
 //!   **纯日期按 UTC**（ECMAScript 的 Date-only 形式；这不是笔误，与 `new Date('2024-01-01')`
 //!   在 V8/quickjs 里的结果一致）；
 //! - 不可解析（含空串、非法日历日如 `02-30`）→ `NaN`，比较恒 `false`；
-//! - `Date.now()` 取真实时钟；`.getTime()` 是恒等（编译期只允许作用于 Date 表达式）。
+//! - `Date.now()` 取真实时钟，返回**数字**（不是 Date 对象）；
+//!   `.getTime()` 只对真正的 Date 值成立，`Date.now().getTime()` 在 JS 里是
+//!   TypeError，本 crate 求值期同样报错。
 //!
 //! 与 js2rust 的两处差异（回灌时应向本实现对齐）：
 //! 不可解析取 `NaN`（非 `0`）；时区后缀真实生效（非忽略后缀按墙钟）。
+//!
+//! 值在求值器里用 `Val::Date(ms)` 表示，而不是裸数字：Date 是对象，真值恒真、
+//! `===` 比引用、`==`/字符串化走 Date 的 ToPrimitive；只有算术/关系比较/
+//! `Math.floor` 才按 time value 转数字。
 
 /// 部署时区固定为 `+08:00`（秒）。容器时区恒为该值，不做配置化。
 pub(crate) const TZ_OFFSET_SEC: i64 = 28_800;
@@ -24,26 +30,33 @@ const MS_PER_MIN: i64 = 60_000;
 const MS_PER_HOUR: i64 = 3_600_000;
 const MS_PER_DAY: i64 = 86_400_000;
 
-/// 现在（epoch 毫秒）。
+/// 现在（epoch 毫秒，整数）。
+///
+/// JS `Date.now()` 返回整数毫秒；`SystemTime` 带纳秒精度，直接乘 1000 会得到
+/// 小数毫秒（`Math.floor(Date.now()) === Date.now()` 会变成 false）。这里按
+/// 毫秒截断，和 ECMAScript 的 time value 对齐。
 ///
 /// 取不到系统时间（时钟早于 1970）时退回 `NaN`：`NaN` 的所有比较都是 `false`，
 /// 与 Invalid Date 一致，不会把「时间未知」误判成「时间符合」。
 pub(crate) fn now_ms() -> f64 {
     match std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH) {
-        Ok(d) => d.as_secs_f64() * 1_000.0,
+        Ok(d) => d.as_millis() as f64,
         Err(_) => f64::NAN,
     }
 }
 
-/// `TimeClip`：非有限或超界的时刻一律 `NaN`；`-0` 归零。
+/// `TimeClip`：先按 `ToIntegerOrInfinity` 截断（向零），再判界；`-0` 归零。
+///
+/// 顺序不能反：`8.64e15 + 0.4` 截断后等于上界，是合法时刻；先判界会误判 NaN。
 pub(crate) fn clip(ms: f64) -> f64 {
-    if !ms.is_finite() || ms.abs() > MAX_TIME_MS {
+    if !ms.is_finite() {
         return f64::NAN;
     }
-    if ms == 0.0 {
-        return 0.0;
+    let t = ms.trunc();
+    if t.abs() > MAX_TIME_MS {
+        return f64::NAN;
     }
-    ms
+    if t == 0.0 { 0.0 } else { t }
 }
 
 /// 日期字符串 → epoch 毫秒；不可解析返回 `NaN`。
@@ -105,7 +118,7 @@ fn parse_parts(src: &str) -> Option<f64> {
                 }
                 let n = i - start;
                 // JS 接受任意位数的小数秒，只保留毫秒（其余截断）
-                if n == 0 || n > 9 {
+                if n == 0 {
                     return None;
                 }
                 let mut frac = 0i64;

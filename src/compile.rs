@@ -141,8 +141,8 @@ pub(crate) enum Node {
     DateNew(Option<Box<Node>>),
     /// `Date.now()`
     DateNow,
-    /// `.getTime()`（编译期已校验基座是 Date 表达式，求值期恒等）
-    GetTime(Box<Node>),
+    /// `.getTime()`：求值期要求基座是真正的 Date 对象，`?.` 可短路
+    GetTime { base: Box<Node>, optional: bool },
     /// `Math.floor(x)`
     MathFloor(Box<Node>),
     /// 算术：`-` `*` `/`（数值域）
@@ -248,18 +248,18 @@ fn build(e: &Expr) -> Result<Node, Error> {
             optional,
             args,
         } => {
-            // `.getTime()` 只允许直接作用于 Date 表达式：数值游标没有对象身份，
-            // 若放过 `item.a.getTime()`，JS 会抛 TypeError 而这里会返回原数字（fail-open）。
+            // `.getTime()` 的基座在运行时校验必须是真正 Date：这样
+            // `const d = new Date(); d.getTime()` 可用（JS 合法），
+            // 而 `Date.now().getTime()` / `item.a.getTime()` 会在求值期报错
+            // （JS 对 number/string 调 getTime 也是 TypeError），不会静默返回数字。
             if matches!(method, Method::GetTime) {
                 if !args.is_empty() {
                     return Err(unsupported("`.getTime()` 不接受参数"));
                 }
-                if !matches!(&**base, Expr::DateNew(_) | Expr::DateNow) {
-                    return Err(unsupported(
-                        "`.getTime()` 只允许作用于 `new Date(...)` / `Date.now()`",
-                    ));
-                }
-                return Ok(Node::GetTime(Box::new(build(base)?)));
+                return Ok(Node::GetTime {
+                    base: Box::new(build(base)?),
+                    optional: *optional,
+                });
             }
             let arg = args.first().ok_or_else(|| unsupported("方法缺少参数"))?;
             // 字面量数组特化：`["a","b"].includes(x)`
@@ -469,10 +469,13 @@ fn path_of(e: &Expr) -> Option<(PathBase, Vec<PathSeg>)> {
     Some((root, segs))
 }
 
-/// AST 上是否为 Date 表达式（括号不算语义边界）。
+/// AST 上是否为 Date 对象表达式（括号不算语义边界）。
+///
+/// `Date.now()` 返回的是数字，不是 Date 对象：`Date.now() === item.t` 是合法的
+/// 数值比较，不能按 Date 引用比较拒绝。
 fn is_date_expr(e: &Expr) -> bool {
     match e {
-        Expr::DateNew(_) | Expr::DateNow => true,
+        Expr::DateNew(_) => true,
         Expr::Group(inner) => is_date_expr(inner),
         _ => false,
     }

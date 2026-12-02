@@ -30,6 +30,8 @@ struct Parser<'a> {
     pos: usize,
     /// 作用域栈：名字 → 槽位。查找从尾部开始，后进作用域遮蔽外层同名绑定。
     locals: Vec<(String, u16)>,
+    /// `var` 绑定名 → 槽位。`var` 重复声明复用同一槽位（函数级作用域）。
+    var_slots: Vec<(String, u16)>,
     /// 已分配过的槽位总数（单调递增），即 `Program::slots`。
     next_slot: u16,
     nodes: usize,
@@ -42,6 +44,7 @@ impl<'a> Parser<'a> {
             toks: Lexer::new(src).tokenize()?,
             pos: 0,
             locals: Vec::new(),
+            var_slots: Vec::new(),
             next_slot: 0,
             nodes: 0,
             depth: 0,
@@ -131,9 +134,7 @@ impl<'a> Parser<'a> {
                 _ => "",
             };
             self.bump();
-            if let Some(b) = self.decl(kw)? {
-                bindings.push(b);
-            }
+            bindings.extend(self.decl(kw)?);
         }
         let result = self.expr()?;
         if matches!(self.peek(), Tok::Semi) {
@@ -149,38 +150,54 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn decl(&mut self, kw: &str) -> Result<Option<Binding>, Error> {
+    fn decl(&mut self, kw: &str) -> Result<Vec<Binding>, Error> {
         let name = match self.peek() {
             Tok::Ident(n) => n.to_string(),
             _ => return Err(self.syntax("声明后缺少变量名")),
         };
-        if matches!(
-            name.as_str(),
-            "item"
-                | "params"
-                | "undefined"
-                | "null"
-                | "true"
-                | "false"
-                | "parseInt"
-                | "Array"
-                | "const"
-                | "let"
-                | "var"
-        ) {
+        if is_reserved_decl_name(&name) {
             return Err(self.syntax("不能声明保留名"));
         }
-        // `const`/`let` 重复声明在 JS 里是语法错误；`var` 允许，后者遮蔽前者
-        if kw != "var" && self.locals.iter().any(|(n, _)| n.as_str() == name) {
-            return Err(self.syntax("重复声明（`const`/`let` 不许重复，换名或改用 `var`）"));
-        }
+        let existing = self
+            .locals
+            .iter()
+            .rev()
+            .find(|(n, _)| n.as_str() == name)
+            .map(|&(_, slot)| slot);
+        let mut out = Vec::new();
+        let slot = if kw == "var" {
+            match existing {
+                Some(slot) => {
+                    // `var` 允许重复声明，但必须仍是 var 绑定；覆盖 const/let 是 SyntaxError。
+                    if !self.var_slots.iter().any(|(n, _)| n.as_str() == name) {
+                        return Err(self.syntax("`var` 不能覆盖同作用域的 `const`/`let`"));
+                    }
+                    slot
+                }
+                None => {
+                    let slot = self.alloc_slot(name.clone())?;
+                    self.var_slots.push((name, slot));
+                    // 先写入 undefined，模拟 var 提升：`var a = a` 读到 undefined，
+                    // 而不是未初始化错误。
+                    out.push(Binding {
+                        slot,
+                        value: Expr::Undefined,
+                    });
+                    slot
+                }
+            }
+        } else {
+            // `const`/`let` 重复声明在 JS 里是语法错误
+            if existing.is_some() {
+                return Err(self.syntax("重复声明（`const`/`let` 不许重复，换名或改用 `var`）"));
+            }
+            self.alloc_slot(name)?
+        };
         self.bump();
         if !matches!(self.peek(), Tok::Op(Op::Assign)) {
             return Err(self.syntax("声明缺少 `=`"));
         }
         self.bump();
-        // 先占槽位，再解析取值：取值里可能出现 `.some` 回调参数，槽位顺序才不会串
-        let slot = self.alloc_slot(name)?;
         let value = self.expr()?;
         // 声明以分号或 ASI 换行结束：`const a = 1` 换行后写下一句是合法的，
         // 同一行的 `const a = 1 a === 1` 是语法错误。词法器给了换行事实，
@@ -190,8 +207,11 @@ impl<'a> Parser<'a> {
         } else if !self.newline_before() {
             return Err(self.syntax("声明缺少 `;`"));
         }
-        self.node()?;
-        Ok(Some(Binding { slot, value }))
+        out.push(Binding { slot, value });
+        for _ in 0..out.len() {
+            self.node()?;
+        }
+        Ok(out)
     }
 
     // ---- 表达式 ----
@@ -423,7 +443,7 @@ impl<'a> Parser<'a> {
                     _ => return Err(self.unsupported("`.some` 只支持 `x => expr` 形式")),
                 };
                 // 与 JS 一致：保留字与字面量不能作形参名（Node 会报 SyntaxError）。
-                if is_reserved_param(&param) {
+                if is_reserved_word(&param) {
                     return Err(self.syntax(&format!("`{param}` 不能作回调形参名")));
                 }
                 self.bump();
@@ -747,33 +767,64 @@ fn bare_logical(e: &Expr) -> Option<BinOp> {
     }
 }
 
-/// JS 保留字与字面量不能作形参名（Node 会报 SyntaxError）。
-fn is_reserved_param(name: &str) -> bool {
+/// JS 保留字与字面量不能作绑定名/形参名。
+///
+/// `undefined` 不是关键字（它是全局属性），JS 允许 `some(undefined => ...)`
+/// 和 `const undefined = 1`；这里不能误拒。
+fn is_reserved_word(name: &str) -> bool {
     matches!(
         name,
-        "null"
-            | "undefined"
-            | "true"
-            | "false"
-            | "typeof"
-            | "new"
-            | "function"
-            | "this"
-            | "delete"
-            | "void"
-            | "await"
-            | "yield"
+        "await"
+            | "break"
+            | "case"
+            | "catch"
             | "class"
-            | "while"
-            | "for"
-            | "if"
-            | "return"
-            | "instanceof"
-            | "in"
             | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "implements"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "interface"
             | "let"
+            | "new"
+            | "null"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "return"
+            | "static"
+            | "super"
+            | "switch"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typeof"
             | "var"
+            | "void"
+            | "while"
+            | "with"
+            | "yield"
     )
+}
+
+fn is_reserved_decl_name(name: &str) -> bool {
+    is_reserved_word(name) || matches!(name, "item" | "params" | "parseInt" | "Array")
 }
 
 #[cfg(test)]

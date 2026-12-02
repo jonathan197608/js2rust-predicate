@@ -2,6 +2,53 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.6] - 2026-12-02
+
+### Fixed（第十一轮审计 · Date 对象模型与值模型降维泄漏）
+
+- **Date 被降维成 `f64`，对象语义全面丢失**：`new Date(0) == 0` 在 JS 为 false、
+  `!new Date(0)` 为 false、`[1].includes(new Date(1))` 为 false、`parseInt(new Date(0))`
+  为 NaN，而 crate 之前把它们当毫秒数字静默判真/判等。新增 `Val::Date`：真值恒真，
+  `==` 与数字/布尔/null/undefined 恒 false，其余 `==` 与 Date/Date `===` fail-closed；
+  字符串方法参数、模板插值遇到 Date 一律 `Type`（默认 ToString 是本地化时间串）。
+- **修正 0.1.5 的错误结论**：0.1.5 CHANGELOG 称「`==` 在 JS 走 ToPrimitive，恰好等价于
+  数值比较」——不对。Date 的默认 hint 是 string，`new Date(0) == 0` 为 false；
+  0.1.6 按对象语义处理。
+- **可选链短路仍求值参数/键**：`item.a?.includes(item.b.c)`、`item.a?.[item.b.c]`
+  在 `a` 为 null 时 JS 直接短路，crate 之前仍求值参数并抛 `Runtime`。现在
+  `Node::Index`/`Node::Call` 在求值 index/参数**之前**判定 nullish 短路。
+- **`.getTime()` 基座校验方向反**：之前 `Date.now().getTime()` 被放行、`(new Date(0)).getTime()`
+  被拒。现在参数形态编译期校验、基座类型求值期校验：只接受真正的 Date 值，
+  数字/字符串/缺失基座抛 `Type`（对齐 TypeError），`Group` 与局部变量别名可用，支持 `?.`。
+- **TimeClip 缺失**：`Date.now()` 之前返回小数毫秒；`new Date(1.5)` 未取整、`-0` 未归一、
+  超长小数秒被误拒。现在 `now_ms` 取整数毫秒，`clip` 先向零取整、归一并校验
+  ±8.64e15，小数秒任意位数只取前 3 位。
+- **字符串 `["length"]` 缺失**：`"abc"["length"]` 之前返回 undefined，现在与数组一致。
+- **ToPropertyKey 不完整**：对象下标 `true`/`null`/`undefined` 之前取不到对应字符串键；
+  数组/字符串上的布尔等原始键现在按规范返回 undefined，引用键显式 `Unsupported`。
+- **`parseInt(数组)` 静默 NaN**：现在按 `Array#toString`（原始元素逗号 join）转换；
+  含引用元素的数组需要完整 ToString → `Unsupported`，不静默退回 NaN。
+- **裸原型方法名静默 undefined**：`"abc".includes`、`new Date(0).getTime` 在 JS 是函数，
+  现在对原型成员（Object/Array/String/Number/Boolean/Date）统一 fail-closed。
+- **`var` 提升与重复声明**：`var a = a` 之前报未初始化，现在按提升得 undefined；
+  重复 `var` 合法，`var` 覆盖 `const`/`let` 报 `Syntax`。
+- **词法边界**：`\0` 后跟八进制位（`'\01'`）显式 `Unsupported`（`\08`/`\09` 仍是 NUL+数字）；
+  模板原始 CRLF/CR 归一化为 LF；空白按 JS 定义识别 NBSP/BOM/Unicode 空格，
+  U+2028/U+2029 按行终止符处理（也能终止 `//` 注释）。
+- **保留字表双向不准**：`undefined` 不是保留字，现在可作形参名；`do` 等完整 JS 保留字
+  不再被接受。
+- **`nulls::scan` 与除法契约冲突且误报**：不再遇 `/` 整体拒绝；`typeof` 前向扫描补上
+  关系/算术运算符边界，`typeof a < b === 'undefined'`、`typeof a === 'undefined' + x`
+  不再误报。
+
+### Added（审计补强）
+
+- 新增 `tests/audit_regressions.rs`（13 组、覆盖上述每条偏离）。
+- `audit dates` 扩到 27 条表达式 × 26 行 × 2 组 params = 1404 组，新增 Date 真值/`==`/
+  局部别名/TimeClip/小数秒等；`TZ=Asia/Shanghai` 下硬差异 0。
+- `audit fuzz` 原子池补 Date、字符串 `["length"]`、布尔/空值键、`parseInt(数组)`、
+  可选链短路形参；多种子 4000 条 × 8 行均静默差异 0。
+
 ## [0.1.5] - 2026-12-01
 
 ### Added（Date 内建对象与算术）
@@ -26,7 +73,8 @@
 
 - Date 之间 `===`/`!==` 编译期拒绝：JS 里 Date 是对象，`d1 === d2` 恒 false，
   而数值建模会变成比时刻，属静默换语义；请改用 `.getTime()` 或 `>=`/`<`。
-  （`==` 在 JS 走 ToPrimitive，恰好等价于数值比较，不拦。）
+  （原文称「`==` 在 JS 走 ToPrimitive，恰好等价于数值比较，不拦」；0.1.6 已修正：
+  Date 的默认 hint 是 string，`new Date(0) == 0` 为 false。）
 
 ## [0.1.4] - 2026-12-01
 
