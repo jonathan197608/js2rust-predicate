@@ -441,7 +441,7 @@ fn math_floor_ignores_extra_arguments() {
 
 #[test]
 fn parse_int_with_radix() {
-    // JS 合法的二参形态（真实语料高频）；radix 有真实语义（与 floor 的无语义多余参不同）
+    // JS 合法的二参形态，真实代码里很常见；radix 有真实语义（与 floor 的无语义多余参不同）
     assert!(truth("parseInt('12abc', 10) === 12"));
     assert!(truth("parseInt('ff', 16) === 255"));
     assert!(truth("parseInt('0x10', 16) === 16"));

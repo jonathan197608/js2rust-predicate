@@ -1,7 +1,7 @@
-//! 扫描源码里的 `@filter(js: ...)` 站点。
+//! 扫描 GraphQL 源码里的 `@filter(js: …)` 站点。
 //!
-//! 关键约定：`js` 参数的文本一律交给 `async_graphql_parser::parse_query()` 解出，
-//! 与 znpt_graphql 运行期同版本同路径，块字符串缩进/转义不会两边不一致。
+//! 关键约定：`js` 参数的文本一律交给 GraphQL 解析器解出（`parse_schema` / `parse_query`），
+//! 与消费方运行期同一个版本、同一条解码路径，块字符串缩进与转义不会两边不一致。
 //! 本模块只负责“找到指令”和“备好可解析的片段”，不做字符串解码。
 
 use std::fs;
@@ -36,7 +36,7 @@ impl Site {
         format!("{}:{}", self.path, self.line)
     }
 
-    /// 文本里还留着宿主串的插值/格式化占位，说明站点尚未改造。
+    /// 文本里还留着宿主串的插值/格式化占位，说明谓词仍是运行期拼出来的。
     pub fn dynamic(&self) -> Option<&'static str> {
         if self.js.contains("${") {
             Some("${}")
@@ -136,7 +136,7 @@ fn scan_file(root: &Path, path: &Path, out: &mut Scan) {
         if preceded_by_keyword(&text, start, "directive") {
             continue;
         }
-        // 文档注释里举例说明 `@filter(js:)` 也不是站点
+        // 注释里举例说明 `@filter(js:)` 也不是站点
         if in_line_comment(&text, start) {
             continue;
         }

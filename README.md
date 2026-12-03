@@ -15,12 +15,13 @@ zero dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 ·
 
 ## 仓库里的工具
 
-`xcheck/`（包名 `cargo-xcheck`，`publish = false`）提供 `cargo xcheck`，
-扫描 znpt_graphql 里全部 `@filter(js:)` 站点、生成过滤清单、做编译与漂移门禁：
+`xcheck/`（包名 `cargo-xcheck`，`publish = false`）提供 `cargo xcheck`：
+扫描 GraphQL 源码里 `@filter(js: …)` 形态的内嵌谓词，生成 `\u{1e}` 分隔的清单，
+并对每条文本做解析、编译与漂移门禁：
 
 ```text
 cargo install --path xcheck
-cargo xcheck report --root ../znpt_graphql
+cargo xcheck report --root <源码目录> --manifest <清单文件>
 ```
 
 细节见 `xcheck/README.md`。主 crate 仍然零依赖，工具链依赖只在 `xcheck/` 里。
@@ -165,19 +166,17 @@ assert!(plan.returns_option());
 
 ## 审计
 
-发布前要求本地业务语料（不入库）全量零差异；harness 在 `audit/`（`publish = false`，
-语料与报告已 gitignore）：
+发布前要求本地回归集（不入库）全量零差异；harness 在 `audit/`（`publish = false`，
+回归集与报告已 gitignore）：
 
 ```bash
-cargo run -p audit --release -- extract --repo <znpt 仓库> --out audit/corpus
-cargo run -p audit --release -- compare --repo <znpt 仓库>
+cargo run -p audit --release -- extract --repo <目标仓库> --out audit/corpus
+cargo run -p audit --release -- compare --repo <目标仓库>
 ```
 
-`compare` 用 rquickjs 0.6.2（生产 pin 版本）复刻 `directive.rs` 的拼接与逐行
-`eval::<bool>`，比对"值 + 错误类别"。语料随上游仓库演进，数字以
-`cargo run -p audit --release -- compare --repo <znpt 仓库>` 重跑为准；
-2026-12-02 实测：122 条语料 → 114 可编译；33 126 组对拍零差异。
-（corpus 目录已 gitignore，重抽前应清空，避免陈旧文件使计数虚高。）
+`compare` 用 rquickjs（与生产同一版本）复刻指令拼接与逐行 `eval::<bool>`，
+比对"值 + 错误类别"，数字以重跑为准。回归集目录已 gitignore，重抽前应清空，
+避免陈旧文件使计数虚高。
 
 ## License
 

@@ -1,9 +1,10 @@
 # cargo-xcheck
 
-`cargo xcheck` —— znpt_graphql `@filter(js:)` 站点的统一门禁。
+`cargo xcheck` —— 检查 GraphQL 源码里 `@filter(js: …)` 内嵌谓词的站点，
+生成可 `include_str!` 内联的清单，并对每条文本做编译门禁。
 
-逻辑放在 `js2rust-predicate` 仓库里（`xcheck/` 成员，`publish = false`），
-znpt 仓库不再维护自己的检查工具；装一次，两个仓库都用同一条命令。
+逻辑放在 `js2rust-predicate` 仓库的 `xcheck/` 成员（`publish = false`），
+装一次即可在任意仓库使用同一条命令。
 
 ## 安装
 
@@ -11,7 +12,7 @@ znpt 仓库不再维护自己的检查工具；装一次，两个仓库都用同
 cargo install --path xcheck          # 在 js2rust-predicate 仓库根目录
 ```
 
-`cargo` 会把 `PATH` 里的 `cargo-xcheck` 当子命令，所以装完直接：
+`cargo` 会把 `PATH` 里的 `cargo-xcheck` 当子命令：
 
 ```text
 cargo xcheck sites
@@ -23,19 +24,18 @@ cargo xcheck report
 
 | 命令 | 作用 | 退出码 |
 | --- | --- | --- |
-| `cargo xcheck sites [--root <repo>]` | 列出全部站点（位置、静态/动态、字符数）与去重计数 | 有解析失败即 1 |
-| `cargo xcheck manifest [--root <repo>] [--out <file>]` | 重新生成清单（默认 `pgorm/src/models/js_filter/filter_manifest.txt`） | 有解析失败即 1，不写文件 |
-| `cargo xcheck report [--root <repo>] [--manifest <file>]` | 唯一门禁：解析、动态文本、编译、清单漂移 | 任一不过即 1 |
+| `cargo xcheck sites [--root <dir>]` | 列出全部站点（位置、静态/动态、字符数）与去重计数 | 有解析失败即 1 |
+| `cargo xcheck manifest [--root <dir>] [--out <file>]` | 重新生成清单，`--out` 缺省 `<root>/filter-manifest.txt` | 有解析失败即 1，不写文件 |
+| `cargo xcheck report --manifest <file> [--root <dir>]` | 唯一门禁：解析、动态文本、编译、清单漂移 | 任一不过即 1 |
 
-三个命令默认以当前目录为仓库根；`--root` 指向 znpt_graphql 仓库即按它的路径找站点，
-`--manifest`/`--out` 相对当前目录。
-
-CI 里跑 `cargo xcheck report`，失败即 fail job，不要 `continue-on-error`。
+`--root` 缺省为当前目录；`report` 必须显式给 `--manifest`，不在仓库里猜路径。
+CI 里跑 `cargo xcheck report --root <dir> --manifest <file>`，失败即 fail job，
+不要 `continue-on-error`。
 
 ## 它检查什么
 
-1. **解析**：每个 `@filter(js: …)` 的片段套进最小 GraphQL 文档，交给
-   `async-graphql-parser`（与运行期同版本 `=7.2.1`）解析；解不出即失败。
+1. **解析**：每个 `@filter(js: …)` 片段套进最小 GraphQL 文档，先按类型定义、
+   再按查询上下文解析；解不出即失败。
 2. **文本一致**：`js` 的文本只从解析器拿，不手写 dedent、不做 trim 或转义往返，
    所以与运行期 `@filter` 收到的字符串逐字节相同。
 3. **动态文本**：解码后的 `js` 里出现 `${`、`%s` 或裸 `$`，说明还是宿主串拼出来的，
@@ -60,7 +60,7 @@ CI 里跑 `cargo xcheck report`，失败即 fail job，不要 `continue-on-error
 - 只扫 `.go` / `.js` / `.mjs` / `.graphql` / `.gql`，跳过 `.git`、`target`、
   `vendor`、`node_modules`、`dist`、`build`。
 - 跳过指令定义 `directive @filter(js: String!, …) on FIELD`。
-- 跳过行注释里的示例（`// … @filter(js:)`、`* …`）。
+- 跳过注释里的示例（`// … @filter(js:)`、`* …`）。
 - 跳过没有顶层 `js:` 形参的 `@filter(eq(…))`、`@filter(has(<…>))` 等形态。
 - Go 原始串、JS 模板串里的块字符串直接按源码字节取；Go 双引号串的二级转义
   在首次解析失败后按宿主转义还原再试一次。

@@ -1,7 +1,7 @@
 //! `cargo xcheck` 的库本体：扫描 → 去重 → 出清单 → 门禁报告。
 //!
-//! 三个动词对应三件事：`sites` 看站点分布，`manifest` 刷新入库清单，
-//! `report` 做唯一门禁（非零退出即失败）。全部逻辑不碰 DB、rquickjs、node。
+//! 三个动词对应三件事：`sites` 看站点分布，`manifest` 刷新清单，
+//! `report` 做唯一门禁（非零退出即失败）。全部逻辑不碰数据库、JS 运行时或 Node。
 
 pub mod scan;
 mod sha256;
@@ -16,7 +16,7 @@ pub use scan::{Scan, Site};
 /// 清单里的记录分隔符（`\u{1e}`，按字节切分，禁 trim）。
 pub const SEP: char = '\u{1e}';
 
-/// 运行期解析器版本，必须与 znpt_graphql 的 `async-graphql` 一致。
+/// 解码所用的 GraphQL 解析器版本；必须与消费方运行期一致，否则文本会差字节。
 pub const PARSER: &str = "async-graphql-parser-7.2.1";
 
 /// 清单正文（不含首行元数据）：`<js>␞<site>␞<sha>␞` 三元组，末尾带分隔符。

@@ -2,7 +2,7 @@
 //!
 //! 运行：`cargo run --example chain_check`
 //!
-//! 这里手写了几条与 znpt_graphql `@filter` 语料同形的链，以及一段谓词源码。
+//! 这里手写了几条典型链与一段谓词源码，覆盖可空中间层、动态键与联合类型。
 //! 真实接入时，`segs` 与 `SegType` 来自 js2rust 自己的类型推断（JSDoc → struct）。
 
 use js2rust_predicate::chain::{self, Chain, IndexTy, SegType, Segment, Step};

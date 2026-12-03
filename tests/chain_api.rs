@@ -1,7 +1,7 @@
 //! 外部视角（js2rust 那样按 path 依赖）验证检查 API：诊断、计划、命名、空值扫描。
 //!
-//! 这里的链取自 znpt_graphql `@filter` 语料里的真实形态，字段名按业务语料公开
-//! 部分（`status.status_id`、`detail.logistics_company`、`myself`）保留。
+//! 链形态按真实业务代码的常见写法取（三层嵌套、可选中间层、动态键），
+//! 字段名只是示意。
 
 use js2rust_predicate::chain::{self, Chain, Code, IndexTy, SegType, Segment, Severity, Step};
 use js2rust_predicate::nulls::{self, NullMode};
@@ -27,9 +27,8 @@ fn status_id_chain_has_no_diagnostics() {
 }
 
 #[test]
-fn myself_optional_chain_matches_corpus_shape() {
-    // 语料里 `item.myself?.xxx` 出现 57 次、裸 `item.myself` 4 次：
-    // 前者合法，后者一旦 myself 定型为 Option 就必须报错
+fn optional_middle_segment_is_required_for_option_structs() {
+    // `item.myself?.xxx` 合法；一旦 myself 定型为 Option，裸 `item.myself.xxx` 必须报错
     let segs = [
         seg("myself", SegType::Optional, false),
         seg("name", SegType::Present, true),
@@ -102,8 +101,8 @@ fn duplicate_chains_share_one_function() {
 }
 
 #[test]
-fn null_semantics_scan_on_corpus_predicate() {
-    // 语料里真实的写法：清一色宽松比较，合并模型下不应报错
+fn null_semantics_scan_on_typical_predicate() {
+    // 常见的宽松比较写法，合并模型下不应报错
     let src =
         "item.status.status_id !== 0 && item.status.status_id !== 1 && params?.shop_id != null";
     let diags = nulls::check(src, NullMode::Merge).expect("可扫描");
@@ -145,7 +144,7 @@ fn folded_constant_undefined_is_reported() {
 
 #[test]
 fn nullable_map_union_keeps_nullability() {
-    // `| null` 是语料里最常见的联合写法（宽松比较 111 处）。
+    // `| null` 是联合类型的常见写法。
     // 剥 `>` 之前先拆联合，否则结尾的 `null` 会让 `strip_suffix('>')` 静默失败，
     // 元素类型变成 `string>|null` 并把可空性丢掉。
     for src in [

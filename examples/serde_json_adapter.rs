@@ -1,6 +1,6 @@
 //! 适配示例：把"两种数据来源"收敛成同一个 `Data` 类型。
 //!
-//! 这是 znpt_graphql 落地时可以直接照搬的形态：
+//! 落地的典型形态：
 //!
 //! - 行数据来自 `async_graphql::Value`（这里用 [`GqlValue`] 模拟）；
 //! - `params` 来自 `serde_json::Value`（客户端传的 `$params: String`）。

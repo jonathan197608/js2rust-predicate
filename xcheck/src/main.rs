@@ -1,20 +1,20 @@
-//! `cargo xcheck` —— znpt_graphql `@filter(js:)` 站点的统一门禁。
+//! `cargo xcheck` —— GraphQL 源码里 `@filter(js: …)` 内嵌谓词的门禁。
 //!
 //! ```text
-//! cargo xcheck sites    [--root <repo>]                 站点清单
-//! cargo xcheck manifest [--root <repo>] [--out <file>]  生成 / 刷新清单
-//! cargo xcheck report   [--root <repo>] [--manifest <file>]  门禁（非零退出即失败）
+//! cargo xcheck sites    [--root <dir>]                      站点清单
+//! cargo xcheck manifest [--root <dir>] [--out <file>]       生成 / 刷新清单
+//! cargo xcheck report   --manifest <file> [--root <dir>]     门禁（非零退出即失败）
 //! ```
 //!
-//! 默认 `--root .`、`--manifest` 指向 `pgorm/src/models/js_filter/filter_manifest.txt`，
-//! 都相对 `--root`；两个路径都能显式覆盖，按相对当前目录解释。
+//! `--root` 缺省为当前目录；`--out` 缺省为 `<root>/filter-manifest.txt`；
+//! `report` 不给 `--manifest` 直接报用法错误，不在仓库里猜路径。
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cargo_xcheck::scan::scan;
 
-const DEFAULT_MANIFEST: &str = "pgorm/src/models/js_filter/filter_manifest.txt";
+const DEFAULT_MANIFEST: &str = "filter-manifest.txt";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,7 +53,11 @@ fn main() -> ExitCode {
         "sites" => sites(&root),
         "manifest" => manifest(&root, target),
         "report" => {
-            let manifest = target.unwrap_or_else(|| root.join(DEFAULT_MANIFEST));
+            let Some(manifest) = target else {
+                eprintln!("report 需要 --manifest <file>");
+                usage();
+                return ExitCode::from(2);
+            };
             if cargo_xcheck::report(&root, &manifest) {
                 ExitCode::SUCCESS
             } else {
