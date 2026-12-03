@@ -6,7 +6,7 @@
 Date 解析自 0.1.17 起统一在 [`js2rust-jsrt`](https://crates.io/crates/js2rust-jsrt)（只收
 `date` 模块，纯整数运算）；除此之外运行时不再有其它依赖。
 
-zero transitive dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 · MSRV 1.85
+zero transitive dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 · MSRV 1.96
 
 ## 它做什么
 

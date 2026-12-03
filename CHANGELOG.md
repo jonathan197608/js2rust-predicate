@@ -2,6 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [Unreleased]
+
+### Changed（工具链对齐）
+
+- **MSRV 1.85 → 1.96**，与 `js2rust-translate`（`js2rust` / `js2rust-jsrt` /
+  `js2rust-bridge` / `js2rust-bridge-macro`）统一。1.96 是翻译器解析器依赖
+  `oxc 0.149` 声明的下限，因此也是两边能取的唯一「统一值」（1.89 无法解析
+  oxc）。edition 两仓库均为 2024。
+- CI 的 `msrv` job 跟随到 1.96；`xcheck` 同步。
+
 ## [0.1.17] - 2026-12-04
 
 ### Changed（Date 解析收敛到 js2rust-jsrt）

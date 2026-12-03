@@ -224,11 +224,12 @@ fn mark_date_slots(stmts: &[AstStmt], mark: &mut [bool], changed: &mut bool) {
         match stmt {
             AstStmt::Bind(Binding { slot, value }) | AstStmt::Assign { slot, value } => {
                 let idx = usize::from(*slot);
-                if !mark.get(idx).copied().unwrap_or(false) && is_date_like(value, mark) {
-                    if let Some(flag) = mark.get_mut(idx) {
-                        *flag = true;
-                        *changed = true;
-                    }
+                if !mark.get(idx).copied().unwrap_or(false)
+                    && is_date_like(value, mark)
+                    && let Some(flag) = mark.get_mut(idx)
+                {
+                    *flag = true;
+                    *changed = true;
                 }
             }
             AstStmt::If {
@@ -295,17 +296,15 @@ fn reject_date_identity_stmts(stmts: &[AstStmt], mark: &[bool]) -> Result<(), Er
 /// 比较降成时刻比较。拒绝发生在编译期，调用方在启动阶段就能发现，而不是等到某一行
 /// 求值时才报错。
 fn reject_date_identity(e: &Expr, mark: &[bool]) -> Result<(), Error> {
-    // 不能写成 `if let … = e && matches!(…)` 的 let 链：let 链 1.88 才稳定，
-    // 而 MSRV 是 1.85（ci.yml 的 msrv job 在 1.85 上跑 clippy 与测试）。
-    if let Expr::Binary { op, lhs, rhs } = e {
-        if matches!(op, BinOp::Eq3 | BinOp::Ne3)
-            && is_date_like(lhs, mark)
-            && is_date_like(rhs, mark)
-        {
-            return Err(unsupported(
-                "Date 之间的 `===`/`!==` 在 JS 里是引用比较（恒 false），请改用 `>=`/`<` 或 `.getTime()`",
-            ));
-        }
+    // let 链自 1.88 稳定，MSRV 1.96 下合法（0.1.17 曾为兼容 1.85 拆成嵌套 if）。
+    if let Expr::Binary { op, lhs, rhs } = e
+        && matches!(op, BinOp::Eq3 | BinOp::Ne3)
+        && is_date_like(lhs, mark)
+        && is_date_like(rhs, mark)
+    {
+        return Err(unsupported(
+            "Date 之间的 `===`/`!==` 在 JS 里是引用比较（恒 false），请改用 `>=`/`<` 或 `.getTime()`",
+        ));
     }
     match e {
         Expr::Group(inner) | Expr::Not(inner) | Expr::MathFloor(inner) => {
@@ -448,13 +447,13 @@ fn build(e: &Expr) -> Result<Node, Error> {
             }
             let arg = args.first().ok_or_else(|| unsupported("方法缺少参数"))?;
             // 字面量数组特化：`["a","b"].includes(x)`
-            if matches!(method, Method::Includes) {
-                if let Expr::Array(items) = &**base {
-                    return Ok(Node::ConstIncludes {
-                        set: const_set(items)?,
-                        hay: Box::new(build(arg)?),
-                    });
-                }
+            if matches!(method, Method::Includes)
+                && let Expr::Array(items) = &**base
+            {
+                return Ok(Node::ConstIncludes {
+                    set: const_set(items)?,
+                    hay: Box::new(build(arg)?),
+                });
             }
             match method {
                 Method::Some => {

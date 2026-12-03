@@ -19,14 +19,15 @@ jobs:
       - run: cargo doc --no-deps
 
   msrv:
-    name: MSRV 1.85
+    name: MSRV 1.96
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.85.0"
+          toolchain: "1.96.0"
           components: clippy
-      # edition 2024 自 1.85 稳定；锁住声明的 rust-version 防止静默漂移
+      # 与 js2rust-translate 统一的 1.96（对齐 oxc 的下限）；锁住声明的
+      # rust-version 防止静默漂移
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test

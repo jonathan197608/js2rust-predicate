@@ -465,10 +465,10 @@ pub fn plan<'s>(chain: &Chain<'s>) -> ChainPlan<'s> {
             chain.segs[i - 1].ty
         };
         // 混合值类型的字典是契约错误，与访问形态无关（字段/常量下标/变量键都要报）。
-        if let Some(value) = container_ty.map_value() {
-            if let Some(d) = mixed_map_value(value) {
-                diagnostics.push(d.with_segment(i));
-            }
+        if let Some(value) = container_ty.map_value()
+            && let Some(d) = mixed_map_value(value)
+        {
+            diagnostics.push(d.with_segment(i));
         }
         let container_nullable = container_ty.is_nullable();
         // 负数、非整数或超出数组下标上界的常量在**数组**上恒为 undefined（4.1），
