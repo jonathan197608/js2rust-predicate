@@ -1,6 +1,6 @@
 [package]
 name = "js2rust-predicate"
-version = "0.1.16"
+version = "0.1.17"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -20,7 +20,10 @@ include = [
 ]
 
 [dependencies]
-# 空：运行时零依赖
+# Date 解析的语法与日历算术自 0.1.17 起统一在 js2rust-jsrt（不再重复实现）。
+# default-features = false 只收 date 模块：纯整数运算，**无传递依赖**，
+# 依赖树仍是空的；serde_json/regex 不会被拉进来。
+js2rust-jsrt = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 # 只用于适配示例（examples/serde_json_adapter.rs），不进运行时依赖

@@ -1,4 +1,5 @@
 /target
+.temp/
 audit/corpus/
 audit/reports/
 audit/tap/

@@ -295,14 +295,17 @@ fn reject_date_identity_stmts(stmts: &[AstStmt], mark: &[bool]) -> Result<(), Er
 /// 比较降成时刻比较。拒绝发生在编译期，调用方在启动阶段就能发现，而不是等到某一行
 /// 求值时才报错。
 fn reject_date_identity(e: &Expr, mark: &[bool]) -> Result<(), Error> {
-    if let Expr::Binary { op, lhs, rhs } = e
-        && matches!(op, BinOp::Eq3 | BinOp::Ne3)
-        && is_date_like(lhs, mark)
-        && is_date_like(rhs, mark)
-    {
-        return Err(unsupported(
-            "Date 之间的 `===`/`!==` 在 JS 里是引用比较（恒 false），请改用 `>=`/`<` 或 `.getTime()`",
-        ));
+    // 不能写成 `if let … = e && matches!(…)` 的 let 链：let 链 1.88 才稳定，
+    // 而 MSRV 是 1.85（ci.yml 的 msrv job 在 1.85 上跑 clippy 与测试）。
+    if let Expr::Binary { op, lhs, rhs } = e {
+        if matches!(op, BinOp::Eq3 | BinOp::Ne3)
+            && is_date_like(lhs, mark)
+            && is_date_like(rhs, mark)
+        {
+            return Err(unsupported(
+                "Date 之间的 `===`/`!==` 在 JS 里是引用比较（恒 false），请改用 `>=`/`<` 或 `.getTime()`",
+            ));
+        }
     }
     match e {
         Expr::Group(inner) | Expr::Not(inner) | Expr::MathFloor(inner) => {

@@ -2,6 +2,28 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.17] - 2026-12-04
+
+### Changed（Date 解析收敛到 js2rust-jsrt）
+
+- **`src/date.rs` 的字符串解析算法迁出，统一依赖
+  [`js2rust-jsrt`](https://crates.io/crates/js2rust-jsrt) 0.1 的
+  `date::parse_strict`**（此前为两份独立实现，旧 date.rs 头注「回灌时应向本
+  实现对齐」的两处差异即此事）：
+  - 语法、日历校验、时区后缀、`24:00` 滚动全部单一实现；本 crate 只保留部署
+    策略（`TZ_OFFSET_SEC = +08:00` 常量、`now_ms` 真实时钟、`f64` `TimeClip`）
+    与 `Val` 桥接（`None → NaN`）；
+  - 依赖取 `default-features = false`，只收 `date` 模块：纯整数运算，
+    **无传递依赖**，依赖树仍是空的；
+  - 行为零变化：既有断言（`src/date.rs` 测试、`tests/date_contract.rs` 与
+    历轮审计回归）原样通过。
+
+### Fixed
+
+- **MSRV 1.85 修复**：`src/compile.rs` 的 `reject_date_identity` 用了
+  let 链（`if let … && …`，1.88 才稳定），msrv job 在 1.85 上编译失败
+  （0.1.14 起引入）。改为嵌套 `if`，行为不变。
+
 ## [0.1.16] - 2026-12-03
 
 ### Docs（第十七轮复查 · 首个零行为缺陷轮）

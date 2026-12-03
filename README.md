@@ -1,9 +1,12 @@
 # js2rust-predicate
 
 把 GraphQL 指令里那种小型、无副作用的 JS 谓词（`@filter(js: "...")`）在编译期转成纯 Rust
-求值器：无 JS 引擎、零依赖；常见谓词形态热路径零分配（见「性能」的限定）。
+求值器：无 JS 引擎、零传递依赖；常见谓词形态热路径零分配（见「性能」的限定）。
 
-zero dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 · MSRV 1.85
+Date 解析自 0.1.17 起统一在 [`js2rust-jsrt`](https://crates.io/crates/js2rust-jsrt)（只收
+`date` 模块，纯整数运算）；除此之外运行时不再有其它依赖。
+
+zero transitive dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 · MSRV 1.85
 
 ## 它做什么
 
@@ -25,7 +28,7 @@ cargo xcheck version            # 确认装的工具与编译器是哪一版
 cargo xcheck report --root <源码目录> --manifest <清单文件>
 ```
 
-细节见 `xcheck/README.md`。主 crate 仍然零依赖，工具链依赖只在 `xcheck/` 里。
+细节见 `xcheck/README.md`。主 crate 运行时只剩 `js2rust-jsrt` 的零依赖 `date` 模块，工具链依赖只在 `xcheck/` 里。
 
 ## 用法
 
