@@ -34,7 +34,7 @@ let hit: bool = program.eval(row, Some(params))?;                               
 **支持**：数字（含 `.5`/`0.`/指数）、字符串、`true`/`false`/`null`、数组字面量；
 `item`/`params`；`.name`/`?.name`/`["name"]`/`[0]`；比较 `=== !== == != > >= < <=`；
 逻辑 `&& || !`、空值合并 `??`（只在左值为 `null`/`undefined` 时取右值，`0`/`''`/`false` 原样保留；与 `&&`/`||` 同层混用必须加括号，与 JS 一致）；`const`/`let`/`var` 多语句（末条为结果）；白名单调用 `.includes`、
-`.some(c => expr)`、`.indexOf`、`.startsWith`、`.endsWith`（后两者只收一个参数）、`Array.isArray`、`parseInt`；`.length`；仅常量片段的
+`.some(c => expr)`、`.indexOf`、`.startsWith`、`.endsWith`（后两者只收一个参数）、`Array.isArray`、`parseInt(str[, radix])`；`.length`；仅常量片段的
 模板字面量。
 
 **不支持**（编译期 `Unsupported` + `offset`）：正则、循环、函数声明、赋值、`typeof`
@@ -92,6 +92,7 @@ d.getTime()`）正常可用。
 | 缺失键 | `undefined`，不等于 `null`；`undefined !== 0` 为 true，`null == undefined` 为 true |
 | `params` 缺省 | 等价于 `{}`，不是 `undefined` |
 | `NaN`/`Infinity` | 全局数值常量；`x === NaN` 恒 false；引用元素数组的 `new Date`/`parseInt` 走 join 后按字符串处理 |
+| `parseInt` | 第二参 radix 有真实语义：2–36 有效（16 允许 `0x` 前缀、`parseInt('ff', 16)` = 255），0/缺省自动模式，越界与 1 恒 NaN；radix 经 ToPrimitive（`'16'`/`['16']` 均可）；零参与尾逗号合法（`parseInt()` = NaN），第三参与 JS 一致忽略 |
 | `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）。引用之间 `===`（`item.o === item.o`）及数组方法的引用参数 → `Unsupported`（游标无身份信息）；引用与原始值比较恒 false；引用参与 `==` / 关系比较 → `Unsupported`（需 ToPrimitive） |
 | `.includes` / `.indexOf` | 字符串子串 / 数组 `SameValueZero`（`NaN` 命中自身、`±0` 互通）；`.indexOf` 未找到 `-1` |
 | `.startsWith` / `.endsWith` | 只对字符串基座成立；参数按 ToString 收（`2026` → `"2026"`），空串恒真；`.startsWith(x, 2)` 这类第二参数在编译期报 `Unsupported` |

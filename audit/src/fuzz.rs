@@ -59,6 +59,11 @@ const ATOMS: &[&str] = &[
     "-item.s",
     "-item.a",
     "item.a - item.n",
+    // 第十五轮补强：parseInt 带进位制
+    "parseInt(item.s, 16) === 255",
+    "parseInt(item.s, 10) === 10",
+    "parseInt(item.n, 8) === NaN",
+    "parseInt(item.arr, 16)",
     "0",
     "1",
     "-1",

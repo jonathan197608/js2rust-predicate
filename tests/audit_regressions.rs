@@ -436,3 +436,43 @@ fn math_floor_ignores_extra_arguments() {
     assert!(truth("Math.floor() !== Math.floor()"));
     assert!(!truth("Math.floor() === 0"));
 }
+
+// ------------------------------------------------- 第十五轮审计（0.1.10）
+
+#[test]
+fn parse_int_with_radix() {
+    // JS 合法的二参形态（真实语料高频）；radix 有真实语义（与 floor 的无语义多余参不同）
+    assert!(truth("parseInt('12abc', 10) === 12"));
+    assert!(truth("parseInt('ff', 16) === 255"));
+    assert!(truth("parseInt('0x10', 16) === 16"));
+    assert!(truth("parseInt('-0x10', 16) === -16"));
+    assert!(truth("parseInt('10', 8) === 8"));
+    assert!(truth("parseInt('101', 2) === 5"));
+    // radix 0 / NaN / ±Infinity / undefined → 自动模式
+    assert!(truth("parseInt('12abc', 0) === 12"));
+    assert!(truth("parseInt('12', NaN) === 12"));
+    assert!(truth("parseInt('0x1A', undefined) === 26"));
+    // radix 经 ToPrimitive：字符串/单元素数组都能给 16
+    assert!(truth("parseInt('ff', '16') === 255"));
+    let r = serde_json::json!({ "a": ["16"] });
+    assert!(run_on("parseInt('ff', item.a) === 255", &r).unwrap());
+    // 越界 radix（1、负数、37）恒 NaN
+    for bad in ["1", "-1", "37"] {
+        let src = format!("parseInt('12', {bad}) !== parseInt('12', {bad})");
+        assert!(truth(&src));
+    }
+    // `parseInt(255, 16)`：数字先字符串化 "255" 再按 16 进制 = 597（JS 语义）
+    assert!(truth("parseInt(255, 16) === 597"));
+    // 零参与尾逗号
+    assert!(truth("parseInt() !== parseInt()"));
+    assert!(truth("parseInt('1',) === 1"));
+    // 第三个参数与 JS 一致忽略
+    assert!(truth("parseInt('1', 10, 99) === 1"));
+}
+
+#[test]
+fn array_is_array_zero_arg_is_false() {
+    // JS：Array.isArray() = isArray(undefined) = false（此前编译期 Syntax）
+    assert!(!truth("Array.isArray()"));
+    assert!(!truth("Array.isArray(undefined)"));
+}

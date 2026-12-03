@@ -584,7 +584,9 @@ impl<'a> Parser<'a> {
             }
             "parseInt" => {
                 self.bump();
-                let args = self.global_args()?;
+                // `parseInt(str[, radix])`：radix 有真实语义（第二参），第三个起 JS 忽略；
+                // 零参也合法（`parseInt()` = NaN，undefined 参数）
+                let args = self.global_call_args()?;
                 self.node()?;
                 Ok(Expr::GlobalCall {
                     global: Global::ParseInt,
@@ -601,7 +603,7 @@ impl<'a> Parser<'a> {
                     Tok::Ident("isArray") => self.bump(),
                     _ => return Err(self.unsupported("只支持 `Array.isArray(x)`")),
                 }
-                let args = self.global_args()?;
+                let args = self.global_call_args()?;
                 self.node()?;
                 Ok(Expr::GlobalCall {
                     global: Global::IsArray,
@@ -673,30 +675,38 @@ impl<'a> Parser<'a> {
         Ok(Expr::MathFloor(Box::new(first)))
     }
 
-    /// `Math.floor` 的参数表：参数可省（JS `Math.floor()` = NaN，undefined 参数），
-    /// 多余参数解析后丢弃（JS 忽略，`Math.floor(3.7, 99)` = 3）。
+    /// `Math.floor` 的参数表：零参 → undefined → NaN，多余参数忽略（JS 语义）。
     fn floor_args(&mut self) -> Result<Expr, Error> {
+        let args = self.global_call_args()?;
+        Ok(args.into_iter().next().unwrap_or(Expr::Undefined))
+    }
+
+    /// 全局调用的参数表：支持零参、逗号分隔、尾逗号（JS 调用允许 `f(1,)`）。
+    /// 每个参数独立计节点预算，保证超深表达式在解析期返回 `Limit`。
+    fn global_call_args(&mut self) -> Result<Vec<Expr>, Error> {
         if !matches!(self.peek(), Tok::LParen) {
             return Err(self.syntax("调用缺少 `(`"));
         }
         self.bump();
-        // `Math.floor()`：零参 → undefined → NaN
-        let first = if matches!(self.peek(), Tok::RParen) {
-            Expr::Undefined
-        } else {
-            self.expr()?
-        };
-        // 多余参数整体解析一遍（保持语法校验），值不使用
-        while matches!(self.peek(), Tok::Comma) {
-            self.bump();
+        let mut args = Vec::new();
+        loop {
+            if matches!(self.peek(), Tok::RParen) {
+                break;
+            }
+            let a = self.expr()?;
             self.node()?;
-            self.expr()?;
+            args.push(a);
+            match self.peek() {
+                Tok::Comma => {
+                    self.bump();
+                    // 尾逗号：`f(1,)` 合法，下一轮直接命中 RParen
+                }
+                Tok::RParen => break,
+                _ => return Err(self.syntax("括号未闭合")),
+            }
         }
-        if !matches!(self.peek(), Tok::RParen) {
-            return Err(self.syntax("括号未闭合"));
-        }
-        self.bump();
-        Ok(first)
+        self.bump(); // RParen
+        Ok(args)
     }
 
     /// `new Date(...)`：0 参取当前时刻、1 参按契约解析，其余形态契约外。
@@ -728,22 +738,6 @@ impl<'a> Parser<'a> {
         self.bump();
         self.node()?;
         Ok(Expr::DateNew(Some(Box::new(arg))))
-    }
-
-    fn global_args(&mut self) -> Result<Vec<Expr>, Error> {
-        if !matches!(self.peek(), Tok::LParen) {
-            return Err(self.syntax("调用缺少 `(`"));
-        }
-        self.bump();
-        let arg = self.expr()?;
-        if matches!(self.peek(), Tok::Comma) {
-            return Err(self.unsupported("不支持多参数调用"));
-        }
-        if !matches!(self.peek(), Tok::RParen) {
-            return Err(self.syntax("括号未闭合"));
-        }
-        self.bump();
-        Ok(vec![arg])
     }
 
     fn array(&mut self) -> Result<Expr, Error> {

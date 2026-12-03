@@ -506,20 +506,27 @@ fn eval_node<'a, D: Data<'a>>(
                 _ => Err(type_err("`.some` 只能用于数组")),
             }
         }
-        Node::ParseInt(inner) => {
-            let v = norm(eval_node(inner, cx, slots)?);
+        Node::ParseInt { arg, radix } => {
+            let v = norm(eval_node(arg, cx, slots)?);
+            // radix 经数值域 ToPrimitive 再取整：`'16'` → 16、`['16']` → 16、
+            // NaN/±Infinity/undefined/null → 0（自动模式），对齐 JS 的 ToInt32 语义
+            let r = match radix {
+                Some(rx) => {
+                    let rv = norm(eval_node(rx, cx, slots)?);
+                    Some(to_primitive_number(&rv)?)
+                }
+                None => None,
+            };
+            let parse = |text: &str| semantics::parse_int_radix(text, r);
             let n = match v {
-                Val::Str(s) => semantics::parse_int(s),
+                Val::Str(s) => parse(s),
                 // JS 先字符串化再取数字前缀：`parseInt(1.9)` → 1，
                 // `parseInt(1e21)` → 1（`String(1e21)` 是 "1e+21"），`parseInt(Infinity)` → NaN
-                Val::Num(n) if n.is_finite() => {
-                    let text = format_num(n);
-                    semantics::parse_int(&text)
-                }
+                Val::Num(n) if n.is_finite() => parse(&format_num(n)),
                 // `parseInt(new Date(0))` 先转成 Date 字符串（以星期名开头）→ NaN
                 Val::Date(_) => f64::NAN,
                 // JS 的 Array#toString 是逗号 join；只支持原始元素，引用元素 fail-closed
-                Val::Arr(d) => semantics::parse_int(&array_to_js_string(d)?),
+                Val::Arr(d) => parse(&array_to_js_string(d)?),
                 // JS `parseInt(true)` 先转字符串 "true" 再取数字前缀，得到 NaN
                 _ => f64::NAN,
             };

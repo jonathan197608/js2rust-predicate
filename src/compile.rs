@@ -119,8 +119,11 @@ pub(crate) enum Node {
         body: Box<Node>,
         optional: bool,
     },
-    /// `parseInt(x)`
-    ParseInt(Box<Node>),
+    /// `parseInt(x[, radix])`；参数缺省时对齐 JS（`parseInt()` = NaN）
+    ParseInt {
+        arg: Box<Node>,
+        radix: Option<Box<Node>>,
+    },
     /// `Array.isArray(x)`
     IsArray(Box<Node>),
     /// 括号边界：求值期把内部的可选链短路哨兵归一成 `undefined`
@@ -296,10 +299,24 @@ fn build(e: &Expr) -> Result<Node, Error> {
             }
         }
         Expr::GlobalCall { global, args } => {
-            let arg = args.first().ok_or_else(|| unsupported("调用缺少参数"))?;
-            let inner = build(arg)?;
+            // 两个全局的缺参都按 JS 语义处理：`parseInt()` → NaN、`Array.isArray()` → false
+            // 零参形态对齐 JS：`parseInt()` = NaN、`Array.isArray()` = false（undefined 参数）
+            let inner = match args.first() {
+                Some(a) => build(a)?,
+                None => Node::Const(ConstVal::Undefined),
+            };
             match global {
-                Global::ParseInt => Node::ParseInt(Box::new(inner)),
+                Global::ParseInt => {
+                    // 第二参（radix）有真实语义，第三个起与 JS 一致忽略
+                    let radix = match args.get(1) {
+                        Some(r) => Some(Box::new(build(r)?)),
+                        None => None,
+                    };
+                    Node::ParseInt {
+                        arg: Box::new(inner),
+                        radix,
+                    }
+                }
                 Global::IsArray => Node::IsArray(Box::new(inner)),
             }
         }

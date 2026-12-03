@@ -2,6 +2,30 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.10] - 2026-12-03
+
+### Fixed（第十五轮审计 · parseInt 进位制参数）
+
+- **`parseInt(str, radix)` 二参形态被整体拒绝**（级别 3）：JS 合法且真实代码高频
+  （`parseInt(x, 10)` 防误解析是常见防御写法），radix 有真实语义——此前与
+  `Math.floor` 一样走单参 `global_args` 直接报 Unsupported。现按 ES2020 §18.2.5
+  实现：radix 经数值域 ToPrimitive 取整（`'16'`/`['16']` → 16），2–36 有效
+  （16 允许剥离 `0x`/`0X` 前缀，符号先于前缀处理），0/缺省/NaN/±Inf 走自动模式，
+  越界（1、负、37+）恒 NaN；`parseInt(255, 16)` = 597（数字先字符串化再按进制）。
+- **`Array.isArray()` 零参报 Syntax**：JS 是合法调用（对 undefined 判 false）；
+  现与 parseInt 一致走通用参数表。
+- **调用参数表通用化**：新增 `global_call_args`（零参、逗号分隔、尾逗号
+  `f(1,)`），`Math.floor` 的专用表收敛为薄封装；第三参起与 JS 一致忽略。
+
+### Added（审计补强）
+
+- 回归测试 2 组（`tests/audit_regressions.rs` 共 24 组，18 条 radix 断言经
+  Node 与 quickjs 双引擎对拍）；`audit fuzz` 原子池补 `parseInt(item.s, 16)`
+  等进位制形态。本轮核实为一致 20+ 项：链式比较左结合（`3 > 2 > 1` = false）、
+  Date 别名链与关系比较、闭包捕获外层 const/params、回调内访问行数据链、
+  数组 `indexOf` 严格等不转类型、数字模板化规则全集（<1e21 固定记法）、
+  nullish 链、`?.` 边界。
+
 ## [0.1.9] - 2026-12-02
 
 ### Fixed（第十四轮审计 · 数值域 ToPrimitive 与一元负号）

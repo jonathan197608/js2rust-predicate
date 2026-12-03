@@ -236,28 +236,57 @@ pub(crate) fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
-/// JS `parseInt(str)` 的子集：跳过前导空白、可选正负号、`0x` 十六进制前缀、
-/// 其余取连续十进制数字前缀。无数字前缀返回 `NaN`。
+/// JS `parseInt(str, radix)` 的完整形态（ES2020 §18.2.5）：
 ///
-/// 不处理 `radix` 参数与 `0o`/`0b` 前缀（语料未使用）。
-pub(crate) fn parse_int(s: &str) -> f64 {
+/// - radix 经数字转换后取整（`'16'` → 16、`['16']` → 16；NaN/±Inf 与缺省同为 0 → 自动模式）；
+/// - `r == 0`（自动）：`0x` 前缀走十六进制，否则取十进制前缀；
+/// - `r < 2 || r > 36`（含 1、负数、37）：恒 `NaN`；
+/// - `r == 16`：允许剥离可选的 `0x`/`0X` 前缀（`parseInt('0x10', 16)` = 16，
+///   `parseInt('ff', 16)` = 255）；其余进制按该进制取连续合法数字前缀；
+/// - 符号在进位制剥离**之前**处理（`parseInt('-0x10', 16)` = -16）；
+/// - 空白、正负号之后无合法数字 → `NaN`。
+pub(crate) fn parse_int_radix(s: &str, radix: Option<f64>) -> f64 {
+    let r = match radix {
+        // -0 / NaN / ±Infinity 一律按 0（自动模式）处理，对齐 ToInt32 语义
+        Some(r) => {
+            let t = r.trunc();
+            if !t.is_finite() || t == 0.0 {
+                0
+            } else {
+                t as i64
+            }
+        }
+        None => 0,
+    };
+    if r != 0 && !(2..=36).contains(&r) {
+        return f64::NAN;
+    }
     let t = s.trim_start_matches(is_js_space);
     let (neg, rest) = match t.as_bytes().first() {
         Some(b'-') => (true, &t[1..]),
         Some(b'+') => (false, &t[1..]),
         _ => (false, t),
     };
-    if let Some(hex) = strip_radix(rest, "0x") {
+    if r == 0 {
+        if let Some(hex) = strip_radix(rest, "0x") {
+            let digits: String = hex.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            let v = radix_value(&digits, 16);
+            return if neg { -v.abs() } else { v };
+        }
+    } else if r == 16 && strip_radix(rest, "0x").is_some() {
+        let hex = &rest[2..];
         let digits: String = hex.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
         let v = radix_value(&digits, 16);
         return if neg { -v.abs() } else { v };
     }
+    // 十进制（r==0）或任意 2–36 进制的数字前缀
     let mut value = 0.0f64;
     let mut any = false;
     for c in rest.chars() {
-        match c.to_digit(10) {
+        match c.to_digit(if r == 0 { 10 } else { r as u32 }) {
             Some(d) => {
-                value = value * 10.0 + f64::from(d);
+                let base = f64::from(if r == 0 { 10u32 } else { r as u32 });
+                value = value * base + f64::from(d);
                 any = true;
             }
             None => break,
@@ -405,12 +434,12 @@ mod tests {
 
     #[test]
     fn parse_int_table() {
-        assert_eq!(parse_int("42"), 42.0);
-        assert_eq!(parse_int(" -7abc"), -7.0);
-        assert_eq!(parse_int("+15"), 15.0);
-        assert_eq!(parse_int("3.9"), 3.0);
-        assert!(parse_int("abc").is_nan());
-        assert!(parse_int("").is_nan());
+        assert_eq!(parse_int_radix("42", None), 42.0);
+        assert_eq!(parse_int_radix(" -7abc", None), -7.0);
+        assert_eq!(parse_int_radix("+15", None), 15.0);
+        assert_eq!(parse_int_radix("3.9", None), 3.0);
+        assert!(parse_int_radix("abc", None).is_nan());
+        assert!(parse_int_radix("", None).is_nan());
     }
 
     #[test]
