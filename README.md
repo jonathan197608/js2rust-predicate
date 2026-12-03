@@ -47,7 +47,7 @@ let hit: bool = program.eval(row, Some(params))?;                               
 
 **支持**：数字（含 `.5`/`0.`/指数）、字符串、`true`/`false`/`null`、数组字面量；
 `item`/`params`；`.name`/`?.name`/`["name"]`/`[0]`；比较 `=== !== == != > >= < <=`；
-逻辑 `&& || !`、空值合并 `??`（只在左值为 `null`/`undefined` 时取右值，`0`/`''`/`false` 原样保留；与 `&&`/`||` 同层混用必须加括号，与 JS 一致）；`const`/`let`/`var` 多语句（末条为结果）；语句级 `if (cond) { … } else { … }`（`else if` 链、单语句分支可选花括号；条件按 JS 真值判定，只执行命中分支）；对已声明 `var`/`let` 的语句级赋值；白名单调用 `.includes`、
+逻辑 `&& || !`、空值合并 `??`（只在左值为 `null`/`undefined` 时取右值，`0`/`''`/`false` 原样保留；与 `&&`/`||` 同层混用必须加括号，与 JS 一致）；`const`/`let`/`var` 多语句（末条为结果）；语句级 `if (cond) { … } else { … }`（`else if` 链、单语句分支可选花括号；条件按 JS 真值判定，只执行命中分支；**数组字面量不能作条件**——`if ([])` 虽在 JS 恒真，但数组字面量整体只允许作 `.includes` 接收者，行数据数组条件正常）；对已声明 `var`/`let` 的语句级赋值；白名单调用 `.includes`、
 `.some(c => expr)`、`.indexOf`、`.startsWith`、`.endsWith`（后两者只收一个参数）、`Array.isArray`、`parseInt(str[, radix])`；`.length`；仅常量片段的
 模板字面量。
 
@@ -87,7 +87,11 @@ Infinity`）；遮蔽它们（`const NaN = ...`）编译期拒绝。
 - 真值恒真（`!new Date(0)` 为 `false`）；
 - `==` 与数字/布尔/null/undefined 比较恒 `false`（`new Date(0) == 0` 为 `false`）；
   与字符串或 Date 比较需要 `Date.prototype.toString` 或引用身份 → 求值期 `Unsupported`；
-- `===` 两侧都是 Date 需要引用身份 → `Unsupported`（编译期拒绝；经局部变量、别名与 `&&`/`||`/`??` 传递的同样拦）；Date 与原始值类型必不同，恒 `false`；
+- `===` 两侧都是 Date 需要引用身份 → `Unsupported`（编译期拒绝；经局部变量、别名与 `&&`/`||`/`??` 传递的同样拦）。**注意**：与 JS 不同，`a === a`（同一变量自比较，
+  JS 为 `true`）与 `const b = a; b === a`（别名比较，JS 为 `true`）也在拒绝之列——
+  编译期无法廉价证明两个槽位指向同一个对象，宁可误拒也不静默判值；
+  需要恒真结果时请直接写 `true`。不同 `new Date(...)` 之间的比较 JS 本就是 `false`，
+  行为一致；Date 与原始值类型必不同，恒 `false`；
 - 字符串方法参数/模板插值遇到 Date 一律 fail-closed（默认 ToString 是本地化时间串）；
   `parseInt(date)` 为 `NaN`；
 - `Date.now()` 返回**整数**毫秒；`new Date(number)` 按 TimeClip 向零取整、`-0` 归一为
@@ -114,6 +118,7 @@ d.getTime()`）正常可用。
 | Date | 对象语义（内部存时刻值）：真值恒真；`==` 与数字/布尔/null/undefined 恒 false，其余 `==` 及 Date/Date `===` 需 ToString/引用身份 → `Unsupported`；`NaN` 参与任何比较均 false；`.getTime()` 只对真正的 Date 值成立（求值期校验） |
 | 算术 | `- * /` 双侧走数值域 ToPrimitive（数组 join：`[1]-0` = 1、`[]` → 0；对象恒 NaN）后按 f64 算，`x/0` → `±Inf`、`0/0` → `NaN`；`+` 与 `%` 仍契约外；一元负号支持任意值（`-x` ≡ ToNumber 取负，`--x` 递减仍拒） |
 | `?.` | 某段基座为空 → 整链后续访问全短路成 `undefined`；键缺失只产生 `undefined`，后续段按 JS 抛错；括号 `(item?.a).length` 会打断短路 |
+| `if` | 条件按 JS ToBoolean（空数组/对象真、NaN/`0`/`''` 假、Date 恒真）；只执行命中分支；分支内只允许赋值与嵌套 `if`（声明在分支里拒绝——扁平槽位模型表达不了 `var` 提升与块级遮蔽，声明请写在 `if` 之前）；数组字面量不能作条件 |
 | 下标 / length | 数字下标按 `String(n)` 转键（`obj[0]` ≡ `obj["0"]`）；`true`/`null`/`undefined` 键按 `ToPropertyKey` 转成字符串；对象自有 `length` 优先；行数据中的字符串与数组支持 `["length"]`（按 UTF-16 码元，emoji 计 2）——数组字面量仍只能作 `.includes` 接收者，`[1,2]["length"]` 不可编译 |
 | 边界 | 非 BMP 码元下标（`"😀"[0]`、`"a😀b"[1]` 这类孤立代理）→ `Unsupported`；空基座解引用 → `Runtime`（复刻 TypeError）；极窄数字 tie（`771558860699787.3` → `.3`，Node 为 `.2`）见 CHANGELOG |
 
