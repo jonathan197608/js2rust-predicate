@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.16] - 2026-12-03
+
+### Docs（第十七轮复查 · 首个零行为缺陷轮）
+
+历轮从未深审的三块面（`chain`/`nulls` 编译期检查 API、错误 offset、零散语义收尾）
+9 批探针、40+ 项对照，**零行为缺陷**。亮点：`chain` API 全套（`OptField` 分派、
+`Index` 恒 Option、`jsdoc_map` 七形态）与 `nulls` 对 if/赋值新语法的容忍度首次
+审计通过；可选链穿透、模板 `\$`/`\${` 转义、数字词法边界、`.some` truthy 布尔化、
+`startsWith`/`endsWith` 隐式 ToString 均与 JS 一致。
+
+唯一发现为文档缺口（不修行为）：根部自比较 `item === item`（对象行）在 JS 为
+`true`（静态可判定），crate 按引用比较拒绝面统一拒绝；行数据为 `null` 时走原始值
+路径返回 `true`（正确）。README 语义表补注与 Date 同变量自比较同列。
+
 ## [0.1.15] - 2026-12-03
 
 ### Docs（第十六轮审计 · 契约明确化，纯文档）

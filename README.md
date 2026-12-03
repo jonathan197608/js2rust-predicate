@@ -111,7 +111,7 @@ d.getTime()`）正常可用。
 | `params` 缺省 | 等价于 `{}`，不是 `undefined` |
 | `NaN`/`Infinity` | 全局数值常量；`x === NaN` 恒 false；引用元素数组的 `new Date`/`parseInt` 走 join 后按字符串处理 |
 | `parseInt` | 第二参 radix 有真实语义：2–36 有效（16 允许 `0x` 前缀、`parseInt('ff', 16)` = 255），0/缺省自动模式，越界与 1 恒 NaN；radix 经 ToPrimitive（`'16'`/`['16']` 均可）；零参与尾逗号合法（`parseInt()` = NaN），第三参与 JS 一致忽略 |
-| `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）。引用之间 `===`（`item.o === item.o`）及数组方法的引用参数 → `Unsupported`（游标无身份信息）；引用与原始值比较恒 false；引用参与 `==` / 关系比较 → `Unsupported`（需 ToPrimitive） |
+| `===` / `==` | 先比类型；`==` 仅覆盖原始类型；数字按 f64（>2^53 精度失真）。引用之间 `===`（`item.o === item.o`）及数组方法的引用参数 → `Unsupported`（游标无身份信息）——**根部自比较同样拒绝**（`item === item` JS 为 `true`，静态可判定但按既有拒绝面统一处理，恒真请直接写 `true`）；行数据为 `null` 时 `item === item` 走原始值路径返回 `true`（与 JS 一致）；引用与原始值比较恒 false；引用参与 `==` / 关系比较 → `Unsupported`（需 ToPrimitive） |
 | `.includes` / `.indexOf` | 字符串子串 / 数组 `SameValueZero`（`NaN` 命中自身、`±0` 互通）；`.indexOf` 未找到 `-1` |
 | `.startsWith` / `.endsWith` | 只对字符串基座成立；参数按 ToString 收（`2026` → `"2026"`），空串恒真；`.startsWith(x, 2)` 这类第二参数在编译期报 `Unsupported` |
 | `.some` | 回调参数遮蔽外层同名绑定；`null` 与 JS 保留字不能作形参（`undefined` 不是保留字，可以） |
