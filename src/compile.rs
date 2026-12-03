@@ -508,17 +508,8 @@ fn build(e: &Expr) -> Result<Node, Error> {
             }
         }
         Expr::Binary { op, lhs, rhs } => {
-            // JS 的 Date 是对象：`d1 === d2` 比的是引用（恒 false），而本 crate 把
-            // 日期降成数字，`===` 会变成比时刻——静默差一整个语义。要求改 `.getTime()`
-            // 或关系比较，别让 `===` 悄悄换掉含义。
-            //
-            // 只有**两侧都是 Date** 才危险：Date 与原始值类型必不同，恒 false，值模型
-            // 给出同一个答案，不必拒绝。`==` 在 JS 走 ToPrimitive，行为另算。
-            if matches!(op, BinOp::Eq3 | BinOp::Ne3) && is_date_expr(lhs) && is_date_expr(rhs) {
-                return Err(unsupported(
-                    "Date 之间的 `===`/`!==` 在 JS 里是引用比较（恒 false），请改用 `>=`/`<` 或 `.getTime()`",
-                ));
-            }
+            // Date 的引用比较在 `compile_ast` 里统一拒绝（含槽位、别名与逻辑运算传递），
+            // 这里不再重复判定，避免两套规则各自漂移。
             let l = build(lhs)?;
             // JS 的 `&&` / `||` 会短路：左值已能定结果时右值根本不求值。
             // 编译期也不能因为右值含契约外语法而拒绝整条表达式。
@@ -666,18 +657,6 @@ fn path_of(e: &Expr) -> Option<(PathBase, Vec<PathSeg>)> {
         return None;
     }
     Some((root, segs))
-}
-
-/// AST 上是否为 Date 对象表达式（括号不算语义边界）。
-///
-/// `Date.now()` 返回的是数字，不是 Date 对象：`Date.now() === item.t` 是合法的
-/// 数值比较，不能按 Date 引用比较拒绝。
-fn is_date_expr(e: &Expr) -> bool {
-    match e {
-        Expr::DateNew(_) => true,
-        Expr::Group(inner) => is_date_expr(inner),
-        _ => false,
-    }
 }
 
 fn unsupported(msg: &str) -> Error {
