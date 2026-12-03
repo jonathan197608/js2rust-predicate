@@ -22,6 +22,9 @@
 //! 缓存、JSON 解析、异步集成都留给调用方。
 
 mod ast;
+/// 本 crate 的版本号，供清单头与下游日志使用。
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod chain;
 mod compile;
 mod date;

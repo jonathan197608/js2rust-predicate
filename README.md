@@ -13,6 +13,18 @@ zero dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 ·
 不做：JS 引擎、函数/循环/正则、赋值、缓存、JSON 解析、async-graphql 适配。本 crate **不依赖** `js2rust`——后者是构建期 codegen 工具（产出 `.rs` 源码），
 本 crate 产出内存中的 `Program`。
 
+## 仓库里的工具
+
+`xcheck/`（包名 `cargo-xcheck`，`publish = false`）提供 `cargo xcheck`，
+扫描 znpt_graphql 里全部 `@filter(js:)` 站点、生成过滤清单、做编译与漂移门禁：
+
+```text
+cargo install --path xcheck
+cargo xcheck report --root ../znpt_graphql
+```
+
+细节见 `xcheck/README.md`。主 crate 仍然零依赖，工具链依赖只在 `xcheck/` 里。
+
 ## 用法
 
 `Program` 不可变、`Send + Sync`，可 `Arc` 共享；缓存由调用方负责。

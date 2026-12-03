@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [Unreleased]
+
+### Added
+
+- `pub const VERSION`：crate 版本号，供清单头与下游日志引用。
+- `xcheck/` 成员（包名 `cargo-xcheck`，不发布）：`cargo xcheck sites|manifest|report`，
+  扫描 `@filter(js:)` 站点、按运行期同版本 `async-graphql-parser 7.2.1` 解码、
+  生成 `\u{1e}` 分隔的清单并做编译与漂移门禁。详见 `xcheck/README.md`。
+
 ## [0.1.10] - 2026-12-03
 
 ### Fixed（第十五轮审计 · parseInt 进位制参数）

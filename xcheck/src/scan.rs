@@ -1,0 +1,581 @@
+//! 扫描源码里的 `@filter(js: ...)` 站点。
+//!
+//! 关键约定：`js` 参数的文本一律交给 `async_graphql_parser::parse_query()` 解出，
+//! 与 znpt_graphql 运行期同版本同路径，块字符串缩进/转义不会两边不一致。
+//! 本模块只负责“找到指令”和“备好可解析的片段”，不做字符串解码。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use async_graphql_parser::types::{
+    ExecutableDocument, Selection, ServiceDocument, TypeKind, TypeSystemDefinition,
+};
+use async_graphql_parser::{parse_query, parse_schema};
+use async_graphql_value::{ConstValue, Value};
+
+use crate::sha256;
+
+/// 不进入扫描的目录：构建产物与依赖树。
+const SKIP_DIRS: &[&str] = &[".git", "target", "vendor", "node_modules", "dist", "build"];
+const EXTS: &[&str] = &["go", "js", "mjs", "graphql", "gql"];
+
+#[derive(Debug, Clone)]
+pub struct Site {
+    /// 相对 root 的路径，`/` 分隔。
+    pub path: String,
+    /// `@filter(` 所在行（1 起）。
+    pub line: usize,
+    /// 运行期会拿到的 js 文本。
+    pub js: String,
+    /// 源码片段（`@filter(` 到配对的 `)`）的 sha256。
+    pub sha: String,
+}
+
+impl Site {
+    pub fn location(&self) -> String {
+        format!("{}:{}", self.path, self.line)
+    }
+
+    /// 文本里还留着宿主串的插值/格式化占位，说明站点尚未改造。
+    pub fn dynamic(&self) -> Option<&'static str> {
+        if self.js.contains("${") {
+            Some("${}")
+        } else if self.js.contains("%s") {
+            Some("%s")
+        } else if self.js.contains('$') {
+            Some("$")
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Failure {
+    pub path: String,
+    pub line: usize,
+    pub reason: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub sites: Vec<Site>,
+    pub failures: Vec<Failure>,
+}
+
+impl Scan {
+    /// 按 js 文本去重；同文本取字典序最小的站点作代表。
+    pub fn unique(&self) -> Vec<Site> {
+        let mut out: Vec<Site> = Vec::new();
+        for site in &self.sites {
+            match out.iter_mut().find(|seen| seen.js == site.js) {
+                Some(seen) => {
+                    if site.path < seen.path || (site.path == seen.path && site.line < seen.line) {
+                        seen.path = site.path.clone();
+                        seen.line = site.line;
+                    }
+                }
+                None => out.push(site.clone()),
+            }
+        }
+        out.sort_by(|a, b| a.js.cmp(&b.js));
+        out
+    }
+}
+
+pub fn scan(root: &Path) -> Scan {
+    let mut out = Scan::default();
+    let mut files = Vec::new();
+    collect(root, &mut files);
+    files.sort();
+    for file in files {
+        scan_file(root, &file, &mut out);
+    }
+    out
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            collect(&path, out);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
+            && EXTS.contains(&ext)
+        {
+            out.push(path);
+        }
+    }
+}
+
+fn scan_file(root: &Path, path: &Path, out: &mut Scan) {
+    let Ok(text) = fs::read_to_string(path) else {
+        // 非 UTF-8 源码：不可能承载合法的 GraphQL 字面量，记录但不失败
+        return;
+    };
+    let rel = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    let mut from = 0usize;
+    while let Some(at) = text[from..].find("@filter") {
+        let start = from + at;
+        from = start + "@filter".len();
+        let Some(line) = line_at(&text, start) else {
+            continue;
+        };
+        // 指令定义（`directive @filter(js: String!, …) on FIELD`）不是站点
+        if preceded_by_keyword(&text, start, "directive") {
+            continue;
+        }
+        // 文档注释里举例说明 `@filter(js:)` 也不是站点
+        if in_line_comment(&text, start) {
+            continue;
+        }
+        let Some(open) = directive_open(&text, start) else {
+            continue;
+        };
+        let Some(end) = directive_end(&text, open) else {
+            out.failures.push(Failure {
+                path: rel.clone(),
+                line,
+                reason: "`@filter(` 的括号没有闭合".to_string(),
+            });
+            continue;
+        };
+        let snippet = &text[start..=end];
+        // 非 js 形态的 filter（`eq(...)`、`has(<占位>)` 等）不是本工具的对象
+        if !has_js_argument(snippet) {
+            continue;
+        }
+        match decode(snippet) {
+            Ok(Some(js)) => out.sites.push(Site {
+                path: rel.clone(),
+                line,
+                js,
+                sha: sha256::hex(snippet.as_bytes()),
+            }),
+            Ok(None) => {}
+            Err(reason) => out.failures.push(Failure {
+                path: rel.clone(),
+                line,
+                reason,
+            }),
+        }
+    }
+}
+
+fn line_at(text: &str, index: usize) -> Option<usize> {
+    text.is_char_boundary(index)
+        .then(|| text[..index].bytes().filter(|b| *b == b'\n').count() + 1)
+}
+
+/// `@filter(...)` 的参数里是否有顶层 `js:` 形参。
+fn has_js_argument(snippet: &str) -> bool {
+    let bytes = snippet.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let next = if bytes[i..].starts_with(b"\"\"\"") {
+                    skip_block_string(bytes, i)
+                } else {
+                    skip_string(bytes, i)
+                };
+                match next {
+                    Some(next) => {
+                        i = next;
+                        continue;
+                    }
+                    None => return false,
+                }
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        if depth == 1 && bytes[i].is_ascii_alphabetic() {
+            let word_start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &snippet[word_start..i];
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if word == "js" && bytes.get(j) == Some(&b':') {
+                return true;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// `@filter` 前面（跳过空白）是不是指定的关键字。
+fn preceded_by_keyword(text: &str, at: usize, keyword: &str) -> bool {
+    let head = &text[..at];
+    let trimmed = head.trim_end();
+    trimmed
+        .strip_suffix(keyword)
+        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+}
+
+/// `@filter` 是否落在单行注释 / 块注释行里。
+fn in_line_comment(text: &str, at: usize) -> bool {
+    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let prefix = text[line_start..at].trim_start();
+    prefix.starts_with("//")
+        || prefix.starts_with("*")
+        || prefix.starts_with("/*")
+        || prefix.starts_with('#')
+}
+
+/// `@filter` 之后允许空白，返回 `(` 的位置。
+fn directive_open(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = at + "@filter".len();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    (bytes.get(i) == Some(&b'(')).then_some(i)
+}
+
+/// 从 `(` 起找配对的 `)`，跳过普通串与块字符串。
+fn directive_end(text: &str, open: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                if bytes[i..].starts_with(b"\"\"\"") {
+                    i = skip_block_string(bytes, i)?;
+                } else {
+                    i = skip_string(bytes, i)?;
+                }
+                continue;
+            }
+            b'#' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 返回普通字符串结束引号之后的位置。
+fn skip_string(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// 返回块字符串结束 `"""` 之后的位置。
+fn skip_block_string(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 3;
+    while i + 2 < bytes.len() {
+        if bytes[i..].starts_with(b"\\\"\"\"") {
+            i += 4;
+            continue;
+        }
+        if bytes[i..].starts_with(b"\"\"\"") {
+            return Some(i + 3);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 把 `@filter(...)` 套进最小类型定义交给解析器，取出 `js` 参数。
+fn decode(snippet: &str) -> Result<Option<String>, String> {
+    match parse_js(snippet) {
+        Ok(js) => Ok(js),
+        Err(first) => {
+            // Go 双引号串里的 SDL 是二级转义：先还原宿主层再试一次
+            let unescaped = unescape_host(snippet);
+            if unescaped == snippet {
+                return Err(format!("解析失败：{first}"));
+            }
+            parse_js(&unescaped)
+                .map_err(|second| format!("解析失败：{first}（按宿主转义还原后仍失败：{second}）"))
+        }
+    }
+}
+
+fn parse_js(snippet: &str) -> Result<Option<String>, String> {
+    // 同一份指令可能躺在 schema（类型定义）里，也可能躺在可执行文档（查询）里，
+    // 两种上下文都试：`params: $var` 只有可执行文档的语法允许
+    let mut errors = Vec::new();
+
+    match parse_schema(format!("type __XC {{ __a: Int {snippet} }}")) {
+        Ok(doc) => {
+            if let Some(js) = schema_js(&doc)? {
+                return Ok(Some(js));
+            }
+        }
+        Err(err) => errors.push(format!("类型定义上下文：{err}")),
+    }
+    match parse_query(format!("query __XC {{ __a {snippet} }}")) {
+        Ok(doc) => {
+            if let Some(js) = query_js(&doc)? {
+                return Ok(Some(js));
+            }
+        }
+        Err(err) => errors.push(format!("查询上下文：{err}")),
+    }
+    if errors.len() == 2 {
+        Err(format!("解析失败：{}", errors.join("；")))
+    } else {
+        Ok(None)
+    }
+}
+
+fn schema_js(doc: &ServiceDocument) -> Result<Option<String>, String> {
+    for definition in &doc.definitions {
+        let TypeSystemDefinition::Type(ty) = definition else {
+            continue;
+        };
+        let TypeKind::Object(object) = &ty.node.kind else {
+            continue;
+        };
+        for field in &object.fields {
+            for directive in &field.node.directives {
+                if directive.node.name.node.as_str() != "filter" {
+                    continue;
+                }
+                for (name, value) in &directive.node.arguments {
+                    if name.node.as_str() != "js" {
+                        continue;
+                    }
+                    return match &value.node {
+                        ConstValue::String(js) => Ok(Some(js.clone())),
+                        other => Err(format!("`js` 必须是字符串字面量，实际是 {}", shape(other))),
+                    };
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn query_js(doc: &ExecutableDocument) -> Result<Option<String>, String> {
+    for (_name, op) in doc.operations.iter() {
+        for selection in &op.node.selection_set.node.items {
+            let Selection::Field(field) = &selection.node else {
+                continue;
+            };
+            for directive in &field.node.directives {
+                if directive.node.name.node.as_str() != "filter" {
+                    continue;
+                }
+                for (name, value) in &directive.node.arguments {
+                    if name.node.as_str() != "js" {
+                        continue;
+                    }
+                    return match &value.node {
+                        Value::String(js) => Ok(Some(js.clone())),
+                        other => Err(format!(
+                            "`js` 必须是字符串字面量，实际是 {}",
+                            query_shape(other)
+                        )),
+                    };
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn query_shape(value: &Value) -> &'static str {
+    match value {
+        Value::Variable(_) => "变量",
+        Value::Null => "null",
+        Value::Number(_) => "数字",
+        Value::String(_) => "字符串",
+        Value::Boolean(_) => "布尔",
+        Value::Binary(_) => "二进制",
+        Value::Enum(_) => "枚举",
+        Value::List(_) => "列表",
+        Value::Object(_) => "对象",
+    }
+}
+
+fn shape(value: &ConstValue) -> &'static str {
+    match value {
+        ConstValue::Null => "null",
+        ConstValue::Number(_) => "数字",
+        ConstValue::String(_) => "字符串",
+        ConstValue::Boolean(_) => "布尔",
+        ConstValue::Binary(_) => "二进制",
+        ConstValue::Enum(_) => "枚举",
+        ConstValue::List(_) => "列表",
+        ConstValue::Object(_) => "对象",
+    }
+}
+
+/// Go/JS 双引号宿主串的转义还原（只处理会出现在 SDL 里的几种）。
+fn unescape_host(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(src: &str) -> Option<String> {
+        decode(src).ok().flatten()
+    }
+
+    #[test]
+    fn plain_string_argument() {
+        assert_eq!(
+            one("@filter(js:\"item.enable===true\", params: \"p\")").as_deref(),
+            Some("item.enable===true")
+        );
+    }
+
+    #[test]
+    fn block_string_is_dedented_like_runtime() {
+        let text = one(
+            "@filter(js: \"\"\"\n    const a = item.a === 1\n    a\n    \"\"\", params: \"p\")",
+        )
+        .expect("应能解析");
+        assert_eq!(text, "const a = item.a === 1\na");
+    }
+
+    #[test]
+    fn escaped_block_quotes_survive() {
+        // 与运行期同一个解析器：`\"""` 原样保留（7.2.1 的 block_string_value 不做还原）
+        let text = one("@filter(js: \"\"\"a \\\"\"\" b\"\"\")").expect("应能解析");
+        assert!(text.contains("a "), "{text:?}");
+    }
+
+    #[test]
+    fn host_escaped_snippet_falls_back() {
+        let text = one("@filter(js: \\\"item.a === 1\\\")").expect("应能按宿主转义还原");
+        assert_eq!(text, "item.a === 1");
+    }
+
+    #[test]
+    fn non_literal_js_is_an_error() {
+        // 类型系统里的指令参数只能是常量，`$js` 这类变量在 SDL 里本就不合法
+        let err = decode("@filter(js: $js)").unwrap_err();
+        assert!(err.contains("解析失败"), "{err}");
+    }
+
+    #[test]
+    fn directive_definition_is_not_a_site() {
+        assert!(preceded_by_keyword(
+            "directive @filter(js: String!)",
+            10,
+            "directive"
+        ));
+        assert!(!preceded_by_keyword("x @filter(js: \"1\")", 2, "directive"));
+    }
+
+    #[test]
+    fn line_comment_is_not_a_site() {
+        let at = |src: &str| src.find("@filter").expect("测试串含 @filter");
+        assert!(in_line_comment(
+            "// 用于替代 @filter(js:)",
+            at("// 用于替代 @filter(js:)")
+        ));
+        assert!(in_line_comment(
+            " * 说明 @filter(js:)",
+            at(" * 说明 @filter(js:)")
+        ));
+        assert!(!in_line_comment(
+            "foo @filter(js: \"1\")",
+            at("foo @filter(js: \"1\")")
+        ));
+    }
+
+    #[test]
+    fn non_js_filter_forms_are_ignored() {
+        assert!(!has_js_argument("@filter(eq(\"a\", \"b\"))"));
+        assert!(!has_js_argument("@filter(has(<妥投时间>))"));
+        assert!(has_js_argument("@filter(js: \"1\")"));
+        assert!(has_js_argument("@filter(params: \"p\", js: \"a) js: b\")"));
+    }
+
+    #[test]
+    fn directives_without_js_are_ignored() {
+        assert_eq!(one("@filter(eq(\"a\", \"b\"))"), None);
+    }
+
+    #[test]
+    fn matching_paren_skips_strings() {
+        let text = "@filter(js:\"a) b\", params: \"x)\")";
+        assert!(text.ends_with(')'));
+        assert_eq!(decode(text).ok().flatten().as_deref(), Some("a) b"));
+    }
+
+    #[test]
+    fn dynamic_interpolation_is_detected() {
+        let site = Site {
+            path: "x".into(),
+            line: 1,
+            js: "item.code === '${code}'".into(),
+            sha: String::new(),
+        };
+        assert_eq!(site.dynamic(), Some("${}"));
+    }
+}

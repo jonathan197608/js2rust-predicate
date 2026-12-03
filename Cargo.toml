@@ -27,7 +27,7 @@ include = [
 serde_json = "1"
 
 [workspace]
-members = [".", "audit"]
+members = [".", "audit", "xcheck"]
 default-members = ["."]
 
 [profile.release]
