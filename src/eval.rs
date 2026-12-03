@@ -40,17 +40,7 @@ impl Program {
             _l: PhantomData,
         };
         for step in self.steps.iter() {
-            match step {
-                Node::Set { slot, value } => {
-                    // 短路哨兵只在**同一条链**内透传；一旦绑定到变量就成了普通
-                    // undefined，后续 `x.length` 在 JS 里是 TypeError 而不是短路。
-                    let v = norm(eval_node(value, &cx, &mut slots)?);
-                    slot_set(&mut slots, *slot, v)?;
-                }
-                _ => {
-                    return Err(Error::new(ErrorKind::Runtime, "非绑定步骤"));
-                }
-            }
+            exec(step, &cx, &mut slots)?;
         }
         let out = norm(eval_node(&self.result, &cx, &mut slots)?);
         // 与生产端对齐：rquickjs 把完成值按 `bool` 严格转换，非布尔值是**错误**而非
@@ -67,6 +57,53 @@ impl Program {
 
 fn runtime(msg: &str) -> Error {
     Error::new(ErrorKind::Runtime, msg.to_string())
+}
+
+/// 执行一条语句。
+///
+/// 绑定/赋值与条件共用这个入口：`if` 的条件按 JS 真值判定，并且**只执行命中的
+/// 那一支**——两支中没被选中的路径上任何会报错的求值（例如对 `undefined` 取属性）
+/// 都必须不发生，这是 JS `if` 与"先算两边再选"的本质区别。
+fn exec<'a, D: Data<'a>>(
+    step: &'a Node,
+    cx: &Cx<'a, D>,
+    slots: &mut [Option<Val<'a, D>>; MAX_SLOTS],
+) -> Result<(), Error> {
+    match step {
+        Node::Set { slot, value } => {
+            // 短路哨兵只在**同一条链**内透传；一旦绑定到变量就成了普通
+            // undefined，后续 `x.length` 在 JS 里是 TypeError 而不是短路。
+            let v = norm(eval_node(value, cx, slots)?);
+            slot_set(slots, *slot, v)
+        }
+        Node::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            let c = norm(eval_node(cond, cx, slots)?);
+            let branch = if truthy(&c) { then } else { otherwise };
+            for stmt in branch.iter() {
+                exec(stmt, cx, slots)?;
+            }
+            Ok(())
+        }
+        _ => Err(runtime("非语句节点")),
+    }
+}
+
+/// JS 的 ToBoolean，只用于 `if` 条件。
+///
+/// 注意 `Date` 是对象，真值恒真（含 Invalid Date）；`NaN`、`0`、`""`、`null`、
+/// `undefined` 为假；数组/对象（含空数组）为真。
+fn truthy<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
+    match v {
+        Val::Undefined | Val::Null | Val::ShortCircuit => false,
+        Val::Bool(b) => *b,
+        Val::Num(n) => *n != 0.0 && !n.is_nan(),
+        Val::Str(s) => !s.is_empty(),
+        Val::Arr(_) | Val::Obj(_) | Val::Date(_) | Val::EmptyObj => true,
+    }
 }
 
 /// 类型不匹配（JS 里会得到 `undefined` 或抛 TypeError 的形态，这里显式报错）。
@@ -711,7 +748,7 @@ fn eval_node<'a, D: Data<'a>>(
                 ArithOp::Div => a / b,
             }))
         }
-        Node::Set { .. } => Err(runtime("绑定语句不能出现在表达式位置")),
+        Node::Set { .. } | Node::If { .. } => Err(runtime("语句节点不能出现在表达式位置")),
     }
 }
 

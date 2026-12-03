@@ -2,7 +2,7 @@
 //!
 //! 契约外的语法在这里就回 `Unsupported`（带偏移），不会留到求值期才发现。
 
-use crate::ast::{BinOp, Binding, Expr, Global, Method, Program};
+use crate::ast::{BinOp, Binding, Expr, Global, Method, Program, Stmt};
 use crate::error::{Error, ErrorKind};
 use crate::lexer::{Lexer, Op, Seg, Tok, Token};
 
@@ -32,6 +32,8 @@ struct Parser<'a> {
     locals: Vec<(String, u16)>,
     /// `var` 绑定名 → 槽位。`var` 重复声明复用同一槽位（函数级作用域）。
     var_slots: Vec<(String, u16)>,
+    /// `const` 占用的槽位：赋值语句打中它就是语法错误（`const` 不可写）。
+    const_slots: Vec<u16>,
     /// 已分配过的槽位总数（单调递增），即 `Program::slots`。
     next_slot: u16,
     nodes: usize,
@@ -45,6 +47,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             locals: Vec::new(),
             var_slots: Vec::new(),
+            const_slots: Vec::new(),
             next_slot: 0,
             nodes: 0,
             depth: 0,
@@ -124,17 +127,20 @@ impl<'a> Parser<'a> {
     // ---- 顶层 ----
 
     fn program(&mut self) -> Result<Program, Error> {
-        let mut bindings = Vec::new();
-        while matches!(
-            self.peek(),
-            Tok::Ident("const") | Tok::Ident("let") | Tok::Ident("var")
-        ) {
-            let kw = match self.peek() {
-                Tok::Ident(k) => *k,
-                _ => "",
-            };
-            self.bump();
-            bindings.extend(self.decl(kw)?);
+        let mut steps = Vec::new();
+        while let Tok::Ident(next) = *self.peek() {
+            match next {
+                "const" | "let" | "var" => {
+                    self.bump();
+                    for binding in self.decl(next)? {
+                        steps.push(Stmt::Bind(binding));
+                    }
+                }
+                "if" => steps.push(self.if_stmt()?),
+                // 语句级赋值：标识符后面紧跟 `=`（`==`/`===` 属表达式，留给 result）
+                _ if self.starts_assignment() => steps.push(self.assign_stmt()?),
+                _ => break,
+            }
         }
         let result = self.expr()?;
         if matches!(self.peek(), Tok::Semi) {
@@ -144,10 +150,120 @@ impl<'a> Parser<'a> {
             return Err(self.syntax("表达式之后出现多余记号"));
         }
         Ok(Program {
-            bindings,
+            steps,
             result,
             slots: self.next_slot,
         })
+    }
+
+    /// 下一个记号是不是「已声明名字 + `=`」的赋值语句开头。
+    fn starts_assignment(&self) -> bool {
+        matches!(self.peek(), Tok::Ident(name) if self.lookup(name).is_some())
+            && matches!(self.peek_at(1), Some(Tok::Op(Op::Assign)))
+    }
+
+    /// `x = expr`；分号或 ASI 结束。
+    fn assign_stmt(&mut self) -> Result<Stmt, Error> {
+        let name = match self.peek() {
+            Tok::Ident(n) => n.to_string(),
+            _ => return Err(self.syntax("赋值缺少目标")),
+        };
+        let Some(slot) = self.lookup(&name) else {
+            return Err(self.unsupported(&format!(
+                "赋值目标 `{name}` 未声明（先在语句开头用 var/let 声明）"
+            )));
+        };
+        if self.const_slots.contains(&slot) {
+            return Err(self.syntax("不能给 `const` 绑定赋值"));
+        }
+        self.bump();
+        self.bump();
+        let value = self.expr()?;
+        self.end_stmt()?;
+        self.node()?;
+        Ok(Stmt::Assign { slot, value })
+    }
+
+    /// `if (cond) <branch> [else <branch>]`。
+    fn if_stmt(&mut self) -> Result<Stmt, Error> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.depth -= 1;
+            return Err(self.limit("嵌套层数超过 32"));
+        }
+        self.node()?;
+        self.bump();
+        if !matches!(self.peek(), Tok::LParen) {
+            return Err(self.syntax("`if` 后缺少 `(`"));
+        }
+        self.bump();
+        let cond = self.expr()?;
+        if !matches!(self.peek(), Tok::RParen) {
+            return Err(self.syntax("`if` 的条件缺少 `)`"));
+        }
+        self.bump();
+        let then = self.branch()?;
+        let otherwise = if matches!(self.peek(), Tok::Ident("else")) {
+            self.bump();
+            if matches!(self.peek(), Tok::Ident("if")) {
+                vec![self.if_stmt()?]
+            } else {
+                self.branch()?
+            }
+        } else {
+            Vec::new()
+        };
+        self.depth -= 1;
+        Ok(Stmt::If {
+            cond,
+            then,
+            otherwise,
+        })
+    }
+
+    /// 分支体：`{ … }` 或单条语句（含 `else if` 链）。
+    fn branch(&mut self) -> Result<Vec<Stmt>, Error> {
+        if matches!(self.peek(), Tok::LBrace) {
+            self.bump();
+            let mut out = Vec::new();
+            while !matches!(self.peek(), Tok::RBrace) {
+                if matches!(self.peek(), Tok::Eof) {
+                    return Err(self.syntax("分支块未闭合"));
+                }
+                out.push(self.branch_stmt()?);
+            }
+            self.bump();
+            Ok(out)
+        } else {
+            Ok(vec![self.branch_stmt()?])
+        }
+    }
+
+    /// 分支内允许的语句：赋值与嵌套 `if`。
+    ///
+    /// 声明在分支里拒绝：槽位是编译期一次性分配的，`var` 的变量提升 + 块级
+    /// `let` 遮蔽在扁平槽位模型里无法等义表达；宁可显式报错也不静默改语义。
+    fn branch_stmt(&mut self) -> Result<Stmt, Error> {
+        match self.peek() {
+            Tok::Ident("const") | Tok::Ident("let") | Tok::Ident("var") => {
+                Err(self.unsupported("分支内不支持声明（声明请写在 `if` 之前，分支内只做赋值）"))
+            }
+            Tok::Ident("if") => self.if_stmt(),
+            Tok::Ident(_) if self.starts_assignment() => self.assign_stmt(),
+            _ => Err(self.unsupported("分支内只支持赋值与嵌套 `if`")),
+        }
+    }
+
+    /// 语句结尾：分号、`}` 之前或 ASI 换行都算结束。
+    fn end_stmt(&mut self) -> Result<(), Error> {
+        if matches!(self.peek(), Tok::Semi) {
+            self.bump();
+            Ok(())
+        } else if matches!(self.peek(), Tok::RBrace) || self.newline_before() {
+            Ok(())
+        } else {
+            Err(self.syntax("语句缺少 `;`"))
+        }
     }
 
     fn decl(&mut self, kw: &str) -> Result<Vec<Binding>, Error> {
@@ -191,7 +307,11 @@ impl<'a> Parser<'a> {
             if existing.is_some() {
                 return Err(self.syntax("重复声明（`const`/`let` 不许重复，换名或改用 `var`）"));
             }
-            self.alloc_slot(name)?
+            let slot = self.alloc_slot(name)?;
+            if kw == "const" {
+                self.const_slots.push(slot);
+            }
+            slot
         };
         self.bump();
         if !matches!(self.peek(), Tok::Op(Op::Assign)) {
@@ -1139,8 +1259,11 @@ mod tests {
         // 绑定先占槽位，`.some` 回调参数不抢号
         let p = ok("const a = item.list.some(x => x === 1); a && item.b");
         assert_eq!(p.slots, 2);
-        assert_eq!(p.bindings.len(), 1);
-        assert_eq!(p.bindings[0].slot, 0);
+        assert_eq!(p.steps.len(), 1);
+        match &p.steps[0] {
+            Stmt::Bind(b) => assert_eq!(b.slot, 0),
+            other => panic!("期望一条绑定，实得 {other:?}"),
+        }
     }
 
     #[test]

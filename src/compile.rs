@@ -9,7 +9,7 @@
 //!
 //! 编译失败的表达式不会进 `Program`，因此求值路径可以假设结构合法。
 
-use crate::ast::{BinOp, Binding, Expr, Global, Method, Program as Ast};
+use crate::ast::{BinOp, Binding, Expr, Global, Method, Program as Ast, Stmt as AstStmt};
 use crate::error::{Error, ErrorKind};
 use crate::parser;
 use crate::set::ConstSet;
@@ -162,6 +162,15 @@ pub(crate) enum Node {
     },
     /// 绑定语句
     Set { slot: u16, value: Box<Node> },
+    /// 条件语句：条件取 JS 真值，只执行命中的那一支。
+    ///
+    /// 两支都是语句序列（赋值 / 嵌套 `if`），不含表达式求值结果——
+    /// 谓词结果始终是 `Program::result`，`if` 不产生值。
+    If {
+        cond: Box<Node>,
+        then: Box<[Node]>,
+        otherwise: Box<[Node]>,
+    },
 }
 
 /// 编译产物。
@@ -179,20 +188,36 @@ pub fn compile(src: &str) -> Result<Program, Error> {
 }
 
 fn compile_ast(ast: &Ast) -> Result<Program, Error> {
-    let mut steps = Vec::with_capacity(ast.bindings.len());
-    for Binding { slot, value } in &ast.bindings {
-        let node = build(value)?;
-        steps.push(Node::Set {
-            slot: *slot,
-            value: Box::new(node),
-        });
-    }
+    let steps = compile_stmts(&ast.steps)?;
     let result = build(&ast.result)?;
     Ok(Program {
         steps: steps.into_boxed_slice(),
         result,
         slots: ast.slots,
     })
+}
+
+/// 语句序列 → 步骤序列。分支体递归编译，保持与源码同样的执行顺序。
+fn compile_stmts(stmts: &[AstStmt]) -> Result<Vec<Node>, Error> {
+    let mut out = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        out.push(match stmt {
+            AstStmt::Bind(Binding { slot, value }) | AstStmt::Assign { slot, value } => Node::Set {
+                slot: *slot,
+                value: Box::new(build(value)?),
+            },
+            AstStmt::If {
+                cond,
+                then,
+                otherwise,
+            } => Node::If {
+                cond: Box::new(build(cond)?),
+                then: compile_stmts(then)?.into_boxed_slice(),
+                otherwise: compile_stmts(otherwise)?.into_boxed_slice(),
+            },
+        });
+    }
+    Ok(out)
 }
 
 fn build(e: &Expr) -> Result<Node, Error> {

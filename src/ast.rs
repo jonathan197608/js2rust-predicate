@@ -1,16 +1,36 @@
 //! 语法树。只在编译期存在，求值不触碰它。
 
-/// 编译产物：若干 `const/let/var` 绑定 + 末条表达式。
+/// 编译产物：若干语句（绑定 / 赋值 / 条件）+ 末条表达式。
 pub(crate) struct Program {
-    /// 绑定列表，写进各自的槽位。
-    pub bindings: Vec<Binding>,
+    /// 语句列表，按顺序执行。
+    pub steps: Vec<Stmt>,
     /// 末条表达式即谓词结果。
     pub result: Expr,
     /// 槽位总数（绑定 + `.some` 回调参数）。
     pub slots: u16,
 }
 
+/// 一条语句。
+///
+/// 语法面刻意只有三种：声明、对已声明变量的赋值、`if`。`while` / `for` / `return`
+/// 仍在解析期回 `Unsupported`——谓词必须是可终止的纯表达式，环与提前返回无法
+/// 保证单行求值的预算。
+#[derive(Debug)]
+pub(crate) enum Stmt {
+    /// `const` / `let` / `var` 声明
+    Bind(Binding),
+    /// 对已声明的 `var` / `let` 重新赋值（`const` 在解析期就拒绝）
+    Assign { slot: u16, value: Expr },
+    /// `if (cond) { … } else { … }`；`else` 缺省时 `otherwise` 为空。
+    If {
+        cond: Expr,
+        then: Vec<Stmt>,
+        otherwise: Vec<Stmt>,
+    },
+}
+
 /// 一条 `const/let/var` 绑定。
+#[derive(Debug)]
 pub(crate) struct Binding {
     /// 目标槽位
     pub slot: u16,

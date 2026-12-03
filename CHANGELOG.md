@@ -2,10 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [0.1.11] - 2026-12-03
 
-### Added
+### Added（if 语句）
 
+- **`if` 语句**：`if (cond) { … } else { … }` 与语句级赋值（`var f = false; if (…) { f = … }`）。
+  `else if` 链、单语句分支的花括号可省略；条件按 JS ToBoolean 判定（`0`/`NaN`/`''`/
+  `null`/`undefined` 为假，数组/对象含空数组为真，`Date` 恒真），并且**只执行命中的
+  分支**——未命中分支里会报错的求值不会发生。分支内不支持声明（槽位编译期一次性分配，
+  扁平模型无法等义表达 `var` 提升与块级遮蔽），赋值只能打已声明的 `var`/`let`，
+  对 `const` 赋值在解析期拒绝。
 - `pub const VERSION`：crate 版本号，供清单头与下游日志引用。
 - `xcheck/` 成员（包名 `cargo-xcheck`，不发布）：`cargo xcheck sites|manifest|report`，
   扫描 GraphQL 源码里的 `@filter(js: …)` 站点、用与运行期同版本的

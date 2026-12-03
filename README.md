@@ -46,11 +46,11 @@ let hit: bool = program.eval(row, Some(params))?;                               
 
 **支持**：数字（含 `.5`/`0.`/指数）、字符串、`true`/`false`/`null`、数组字面量；
 `item`/`params`；`.name`/`?.name`/`["name"]`/`[0]`；比较 `=== !== == != > >= < <=`；
-逻辑 `&& || !`、空值合并 `??`（只在左值为 `null`/`undefined` 时取右值，`0`/`''`/`false` 原样保留；与 `&&`/`||` 同层混用必须加括号，与 JS 一致）；`const`/`let`/`var` 多语句（末条为结果）；白名单调用 `.includes`、
+逻辑 `&& || !`、空值合并 `??`（只在左值为 `null`/`undefined` 时取右值，`0`/`''`/`false` 原样保留；与 `&&`/`||` 同层混用必须加括号，与 JS 一致）；`const`/`let`/`var` 多语句（末条为结果）；语句级 `if (cond) { … } else { … }`（`else if` 链、单语句分支可选花括号；条件按 JS 真值判定，只执行命中分支）；对已声明 `var`/`let` 的语句级赋值；白名单调用 `.includes`、
 `.some(c => expr)`、`.indexOf`、`.startsWith`、`.endsWith`（后两者只收一个参数）、`Array.isArray`、`parseInt(str[, radix])`；`.length`；仅常量片段的
 模板字面量。
 
-**不支持**（编译期 `Unsupported` + `offset`）：正则、循环、函数声明、赋值、`typeof`
+**不支持**（编译期 `Unsupported` + `offset`）：正则、循环、函数声明、`if` 分支内的声明、`typeof`
 （仅限谓词求值——`nulls` 编译期检查 API 反而要识别 `typeof x === "undefined"` 写法，见下文）、
 `f?.()`、`map`/`filter`/`reduce`、白名单外方法、对象字面量、`instanceof`、`in`、
 前导零八进制（含 `01.5`）、孤立代理 `\uXXXX`、除法以外的算术（`+`、`%`）、
