@@ -44,7 +44,7 @@ pub(crate) fn strict_eq<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool
 
 /// 抽象相等 `==`：只覆盖原始类型。
 ///
-/// 数组/对象参与比较时一律返回 false（JS 会走 ToPrimitive，语料中不存在该用法；
+/// 数组/对象参与比较时一律返回 false（JS 会走 ToPrimitive，真实谓词中不存在该用法；
 /// 审计阶段的 goldens 会捕捉任何偏离）。
 pub(crate) fn loose_eq<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool {
     use Val::*;

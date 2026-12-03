@@ -7,10 +7,10 @@ zero dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 ·
 
 ## 它做什么
 
-启动期把 JS 表达式编译成内部节点树，之后每行只做指针遍历和比较——不解析、不做 JSON
+启动期把 JS 谓词（若干语句 + 末条表达式）编译成内部节点树，之后每行只做指针遍历和比较——不解析、不做 JSON
 序列化、不分配内存。它只回答一个问题：`item` 和 `params` 满足条件吗？
 
-不做：JS 引擎、函数/循环/正则、赋值、缓存、JSON 解析、async-graphql 适配。本 crate **不依赖** `js2rust`——后者是构建期 codegen 工具（产出 `.rs` 源码），
+不做：JS 引擎、函数/循环/正则、赋值表达式（语句级赋值只写已声明的局部变量）、缓存、JSON 解析、async-graphql 适配。本 crate **不依赖** `js2rust`——后者是构建期 codegen 工具（产出 `.rs` 源码），
 本 crate 产出内存中的 `Program`。
 
 ## 仓库里的工具
@@ -85,8 +85,8 @@ Infinity`）；遮蔽它们（`const NaN = ...`）编译期拒绝。
 
 - 真值恒真（`!new Date(0)` 为 `false`）；
 - `==` 与数字/布尔/null/undefined 比较恒 `false`（`new Date(0) == 0` 为 `false`）；
-  与字符串或 Date 比较需要 `Date.prototype.toString` 或引用身份 → `Unsupported`；
-- `===` 两侧都是 Date 需要引用身份 → `Unsupported`；Date 与原始值类型必不同，恒 `false`；
+  与字符串或 Date 比较需要 `Date.prototype.toString` 或引用身份 → 求值期 `Unsupported`；
+- `===` 两侧都是 Date 需要引用身份 → `Unsupported`（编译期拒绝，经局部变量传递的同样拦）；Date 与原始值类型必不同，恒 `false`；
 - 字符串方法参数/模板插值遇到 Date 一律 fail-closed（默认 ToString 是本地化时间串）；
   `parseInt(date)` 为 `NaN`；
 - `Date.now()` 返回**整数**毫秒；`new Date(number)` 按 TimeClip 向零取整、`-0` 归一为
@@ -120,7 +120,7 @@ d.getTime()`）正常可用。
 
 ## 上限与错误
 
-节点 ≤1024、深度 ≤32、槽位 ≤16（含 `const` 与 `.some` 参数），单条访问链 ≤64 段、
+节点 ≤1024（语句、条件与表达式共用）、深度 ≤32（`if` 嵌套与表达式嵌套共用）、槽位 ≤16（含绑定与 `.some` 参数），单条访问链 ≤64 段、
 同层运算符链 ≤64 段，超限 → `Limit`；模板插值共享同一预算。库内无 panic 路径
 （含工作线程的小栈场景：长链在解析期截断，不会让 `compile` 递归打穿栈）。`Error` 分类：`Syntax`/`Unsupported`/`Type`/
 `Runtime`/`Limit`。求值出错时是否 fail-closed 由调用方决定。

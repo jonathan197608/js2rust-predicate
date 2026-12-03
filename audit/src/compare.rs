@@ -106,7 +106,7 @@ pub fn run(repo: &Path) -> i32 {
     let _ = fs::write(reports.join("unsupported.tsv"), &unsupported);
 
     println!(
-        "语料 {} 条：crate 可编译 {}，不可编译 {}",
+        "样本 {} 条：crate 可编译 {}，不可编译 {}",
         st.exprs, st.compiled, st.unsupported
     );
     println!(

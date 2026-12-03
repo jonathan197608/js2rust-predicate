@@ -17,7 +17,7 @@ const MAX_SLOTS: u16 = 16;
 /// `postfix()` 用循环解析 `.a` / `[i]` / `?.a` 链，因此 `MAX_DEPTH` 管不到它；
 /// 但 `compile::build` 对左倾的 `Member`/`Index` 树是递归的。不给链长设上限，
 /// 1000 段链会在 2 MiB 栈的工作线程上直接栈溢出（abort，无法被 `catch_unwind`
-/// 捕获）。业务语料的最长链远小于 64，超出即显式返回 `Limit`。
+/// 捕获）。真实谓词的最长链远小于 64，超出即显式返回 `Limit`。
 const MAX_CHAIN_SEGS: usize = 64;
 
 /// 解析入口。
@@ -408,7 +408,7 @@ impl<'a> Parser<'a> {
             }
             Tok::Op(Op::Assign) => return Err(self.unsupported("赋值语句")),
             // `+` 在 JS 里是数值加法还是字符串拼接取决于运行期类型，契约外；
-            // `%` 与 `+=` 同理，不在谓词语料的用法里。
+            // `%` 与 `+=` 同理，不在谓词的用法里。
             Tok::Op(Op::Plus | Op::Percent) => {
                 return Err(self.unsupported("只支持 `-` `*` `/` 三种算术运算"));
             }
@@ -1278,7 +1278,7 @@ mod tests {
         }
         ok("const a = 1; a === 1");
 
-        // 换行结尾就是合法的 ASI，语料里 14 条都是这种写法
+        // 换行结尾就是合法的 ASI，真实谓词常见这种写法
         ok("const a = 1\na === 1");
         ok("var a = 1\nvar b = 2\n!!(a && b)");
         ok("const a = 1\r\na === 1");

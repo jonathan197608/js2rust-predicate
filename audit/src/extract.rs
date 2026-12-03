@@ -1,4 +1,4 @@
-//! 语料提取：扫仓库里 `@filter(...)` 的 `js:` 实参。
+//! 样本提取：扫仓库里 `@filter(...)` 的 `js:` 实参。
 //!
 //! 只看文件文本，不做 GraphQL 解析——`@filter` 在 SDL 与客户端文档里都是
 //! `js: "..."` 或 `js: """..."""` 两种写法，文本扫描足够，且不挑文件类型
@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// 一条语料。
+/// 一条样本。
 pub struct Entry {
     /// 序号（与文件名一致）
     pub idx: usize,
@@ -20,7 +20,7 @@ pub struct Entry {
 const SKIP_DIRS: [&str; 6] = [".git", "node_modules", "target", "build", "dist", ".idea"];
 const EXTS: [&str; 5] = ["graphql", "js", "go", "rs", "ts"];
 
-/// 扫描仓库，按出现顺序返回语料。
+/// 扫描仓库，按出现顺序返回样本。
 pub fn scan(repo: &Path) -> Vec<Entry> {
     let mut files = Vec::new();
     walk(repo, &mut files);

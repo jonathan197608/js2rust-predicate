@@ -71,7 +71,7 @@ impl<'a, 'x: 'a> Data<'a> for Json<'x> {
     }
 }
 
-/// 语料里的典型形态：两个分支各自给 `f` 赋值。
+/// 典型形态：两个分支各自给 `f` 赋值。
 const BRANCH_ASSIGN: &str = r#"
     var f = false
     if (params.channel === "pcesurf") {

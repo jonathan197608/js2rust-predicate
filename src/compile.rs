@@ -188,6 +188,11 @@ pub fn compile(src: &str) -> Result<Program, Error> {
 }
 
 fn compile_ast(ast: &Ast) -> Result<Program, Error> {
+    // `===` 的 Date 拒绝必须穿过槽位：`var a = new Date(x); a === b` 在源码里
+    // 看不到 `DateNew`，但值模型仍会把"引用比较"降成"时刻比较"。
+    let date_slots = date_slots(&ast.steps, ast.slots);
+    reject_date_identity_stmts(&ast.steps, &date_slots)?;
+    reject_date_identity(&ast.result, &date_slots)?;
     let steps = compile_stmts(&ast.steps)?;
     let result = build(&ast.result)?;
     Ok(Program {
@@ -195,6 +200,141 @@ fn compile_ast(ast: &Ast) -> Result<Program, Error> {
         result,
         slots: ast.slots,
     })
+}
+
+/// 哪些槽位可能装的是 Date。
+///
+/// 槽位是扁平且可复用的，赋值还可能发生在任意分支里，所以这里做一次保守的不动点：
+/// 只要某个槽位在**任何一条**语句里被赋过 Date（或别名指向已知 Date 槽位），就标记它。
+/// 标记只用于拒绝 `===`/`!==`，不会影响其它运算——多标一个槽位最多让一条本就可疑的
+/// 写法在编译期报错，不会放过真正的差异。
+fn date_slots(stmts: &[AstStmt], slots: u16) -> Vec<bool> {
+    let mut mark = vec![false; usize::from(slots)];
+    loop {
+        let mut changed = false;
+        mark_date_slots(stmts, &mut mark, &mut changed);
+        if !changed {
+            return mark;
+        }
+    }
+}
+
+fn mark_date_slots(stmts: &[AstStmt], mark: &mut [bool], changed: &mut bool) {
+    for stmt in stmts {
+        match stmt {
+            AstStmt::Bind(Binding { slot, value }) | AstStmt::Assign { slot, value } => {
+                let idx = usize::from(*slot);
+                if !mark.get(idx).copied().unwrap_or(false) && is_date_like(value, mark) {
+                    if let Some(flag) = mark.get_mut(idx) {
+                        *flag = true;
+                        *changed = true;
+                    }
+                }
+            }
+            AstStmt::If {
+                cond: _,
+                then,
+                otherwise,
+            } => {
+                mark_date_slots(then, mark, changed);
+                mark_date_slots(otherwise, mark, changed);
+            }
+        }
+    }
+}
+
+/// 表达式的值是否可能为 Date：字面 `new Date(…)`、括号包裹，或指向已标记槽位的别名。
+fn is_date_like(e: &Expr, mark: &[bool]) -> bool {
+    match e {
+        Expr::DateNew(_) => true,
+        Expr::Group(inner) => is_date_like(inner, mark),
+        Expr::Local(slot) => mark.get(usize::from(*slot)).copied().unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// 语句里的表达式逐条做 Date 严格比较检查（含分支与条件）。
+fn reject_date_identity_stmts(stmts: &[AstStmt], mark: &[bool]) -> Result<(), Error> {
+    for stmt in stmts {
+        match stmt {
+            AstStmt::Bind(Binding { value, .. }) | AstStmt::Assign { value, .. } => {
+                reject_date_identity(value, mark)?
+            }
+            AstStmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                reject_date_identity(cond, mark)?;
+                reject_date_identity_stmts(then, mark)?;
+                reject_date_identity_stmts(otherwise, mark)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 表达式树里 `Date` 参与 `===`/`!==` 一律编译期拒绝。
+///
+/// 与 `build` 里对字面 `new Date(…)` 的检查同源，这里补上"经槽位逃逸"的那条路：
+/// `var a = new Date(x); a === b` 在 AST 上看不到 `DateNew`，但值模型同样会把引用
+/// 比较降成时刻比较。拒绝发生在编译期，调用方在启动阶段就能发现，而不是等到某一行
+/// 求值时才报错。
+fn reject_date_identity(e: &Expr, mark: &[bool]) -> Result<(), Error> {
+    if let Expr::Binary { op, lhs, rhs } = e
+        && matches!(op, BinOp::Eq3 | BinOp::Ne3)
+        && is_date_like(lhs, mark)
+        && is_date_like(rhs, mark)
+    {
+        return Err(unsupported(
+            "Date 之间的 `===`/`!==` 在 JS 里是引用比较（恒 false），请改用 `>=`/`<` 或 `.getTime()`",
+        ));
+    }
+    match e {
+        Expr::Group(inner) | Expr::Not(inner) | Expr::MathFloor(inner) => {
+            reject_date_identity(inner, mark)
+        }
+        Expr::DateNew(Some(inner)) => reject_date_identity(inner, mark),
+        Expr::Member { base, .. } => reject_date_identity(base, mark),
+        Expr::Index { base, index, .. } => {
+            reject_date_identity(base, mark)?;
+            reject_date_identity(index, mark)
+        }
+        Expr::Call { base, args, .. } => {
+            reject_date_identity(base, mark)?;
+            for a in args {
+                reject_date_identity(a, mark)?;
+            }
+            Ok(())
+        }
+        Expr::GlobalCall { args, .. } => {
+            for a in args {
+                reject_date_identity(a, mark)?;
+            }
+            Ok(())
+        }
+        Expr::Array(items) | Expr::Template(items) => {
+            for it in items {
+                reject_date_identity(it, mark)?;
+            }
+            Ok(())
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            reject_date_identity(lhs, mark)?;
+            reject_date_identity(rhs, mark)
+        }
+        Expr::Arrow { body, .. } => reject_date_identity(body, mark),
+        Expr::DateNew(None)
+        | Expr::DateNow
+        | Expr::Undefined
+        | Expr::Null
+        | Expr::Bool(_)
+        | Expr::Num(_)
+        | Expr::Str(_)
+        | Expr::Local(_)
+        | Expr::Item
+        | Expr::Params => Ok(()),
+    }
 }
 
 /// 语句序列 → 步骤序列。分支体递归编译，保持与源码同样的执行顺序。
@@ -356,8 +496,11 @@ fn build(e: &Expr) -> Result<Node, Error> {
         Expr::Binary { op, lhs, rhs } => {
             // JS 的 Date 是对象：`d1 === d2` 比的是引用（恒 false），而本 crate 把
             // 日期降成数字，`===` 会变成比时刻——静默差一整个语义。要求改 `.getTime()`
-            // 或关系比较，别让 `===` 悄悄换掉含义。`==` 在 JS 走 ToPrimitive，恰好等价。
-            if matches!(op, BinOp::Eq3 | BinOp::Ne3) && (is_date_expr(lhs) || is_date_expr(rhs)) {
+            // 或关系比较，别让 `===` 悄悄换掉含义。
+            //
+            // 只有**两侧都是 Date** 才危险：Date 与原始值类型必不同，恒 false，值模型
+            // 给出同一个答案，不必拒绝。`==` 在 JS 走 ToPrimitive，行为另算。
+            if matches!(op, BinOp::Eq3 | BinOp::Ne3) && is_date_expr(lhs) && is_date_expr(rhs) {
                 return Err(unsupported(
                     "Date 之间的 `===`/`!==` 在 JS 里是引用比较（恒 false），请改用 `>=`/`<` 或 `.getTime()`",
                 ));
@@ -561,7 +704,7 @@ fn const_strict_eq(a: &ConstVal, b: &ConstVal) -> bool {
 /// 已知极窄边界：当 f64 精确值恰好落在两个最短十进制表示的中点时
 /// （如 `771558860699787.3` 的真实值是 `.25`），ECMAScript 取偶数尾数（`.2`），
 /// Rust 取较大的（`.3`）。这类值在 20000 个随机 f64 中约 5 个，且只影响
-/// 数字的字符串展示；本 crate 的谓词语料不含模板常量数字比较，故不引入
+/// 数字的字符串展示；真实谓词通常不含模板常量数字比较，故不引入
 /// 高精度的等距判定（那会牺牲零依赖与热路径开销）。
 pub(crate) fn format_num(n: f64) -> String {
     if n.is_nan() {

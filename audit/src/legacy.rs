@@ -1,5 +1,5 @@
-//! 旧实现复刻：rquickjs 0.6.2（生产 pin 的版本）+ `pgorm/src/models/directive.rs` 的
-//! 拼接方式，逐行 `ctx.eval::<bool>`。
+//! 旧实现复刻：rquickjs 0.6.2（生产 pin 的版本）+ 生产端拼接方式，
+//! 逐行 `ctx.eval::<bool>`。
 //!
 //! 与生产三处必须一致：
 //!

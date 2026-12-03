@@ -183,10 +183,12 @@ fn out_of_contract_forms_are_rejected() {
         "new Date(item.t) === new Date(item.t)",
         "new Date() !== new Date()",
         "(new Date('2024-01-01')) === (new Date('2024-01-01'))",
-        "new Date() === null",
     ] {
         unsupported(src);
     }
+    // Date 对原始值的 `===` 恒 false（类型不同），值模型同一答案，不拒绝
+    assert!(!truth("new Date() === null"));
+    assert!(truth("new Date() !== null"));
 }
 
 #[test]
@@ -218,4 +220,20 @@ fn non_boolean_result_is_runtime_error() {
         .eval(Js(&serde_json::Value::Null), None)
         .expect_err("数字结果应报错");
     assert_eq!(err.kind(), ErrorKind::Runtime);
+}
+
+#[test]
+fn date_identity_through_slots_is_rejected_at_compile_time() {
+    // `===` 在 JS 里比引用，经槽位后源码上看不到 `DateNew`，仍必须在编译期拒绝，
+    // 否则值模型会把引用比较静默降成时刻比较。
+    unsupported("var a = new Date(0)\nvar b = new Date(0)\na === b");
+    unsupported("var a = new Date(0)\nvar b = new Date(0)\na !== b");
+    unsupported("var a = new Date(0)\na === a");
+    // 别名链同样要拒
+    unsupported("var a = new Date(0)\nvar b = a\nb === a");
+    // 只有两侧都是 Date 才需要引用身份；Date 对原始值恒 false，编译期放行
+    compile("var d = 0\nif (item.flag) { d = new Date(0) }\nd === 0")
+        .expect("Date 与原始值的 `===` 结果恒 false，不必拒绝");
+    // `==` 不走引用比较（JS 走 ToPrimitive），编译期放行，由求值期决定
+    compile("var d = new Date(0)\nd == d").expect("`==` 不在编译期拒绝面内");
 }

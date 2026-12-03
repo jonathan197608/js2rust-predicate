@@ -2,6 +2,37 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.12] - 2026-12-03
+
+### Fixed（审计 · Date 经局部变量逃逸）
+
+- `var a = new Date(x); a === b` 原先能通过编译，直到某一行求值才报 `Unsupported`。
+  原因是 `===`/`!==` 的拒绝规则只认字面 `new Date(…)`，槽位里存的 Date 在 AST 上看不见，
+  与「启动期拒绝」的既有契约不一致，线上表现为编译通过、逐行失败。现在编译前做一次
+  保守的槽位 Date 标记（含别名链与分支内赋值），在编译期拒绝；`==` 走 ToPrimitive
+  语义，不在这次收紧范围内。
+
+### Changed（审计 · Date 严格比较的拒绝面收窄）
+
+- 原来的字面判定是「任一侧是 Date 就拒」，把 `new Date(0) === 0`、`new Date() === null`
+  这类恒 `false` 的合法写法也拒了，与 README 的「Date 与原始值类型必不同，恒 false」
+  以及回归测试 `const d = new Date(0); d === 0` 自相矛盾。现在只拒**两侧都是 Date**
+  的 `===`/`!==`（引用身份无法表达）；Date 与原始值放行并按 `false` 求值，Date 与字符串
+  的 `==` 仍在求值期 fail-closed。
+
+### Changed（清理具体项目的痕迹）
+
+- CHANGELOG 历史条目里的样本规模、对拍组数与具体仓库位置改为定性描述；`src/**` 注释里
+  具体样本计数改为对写法的定性说明。
+- `audit` 工具去掉具体项目路径与项目名，`--repo` 缺省改为当前目录。
+
+### Docs
+
+- README 与 `src/lib.rs` 的「不做赋值」与已支持的语句级赋值互相矛盾，改为
+  「不做赋值表达式；语句级赋值只写已声明的局部变量，改不了 `item`/`params`」。
+- README 补齐：`if` 嵌套计入深度预算、语句与条件计入节点预算；Date 的 `===` 拒绝
+  注明「经局部变量传递的同样拦」，`==` 的拒绝发生在求值期。
+
 ## [0.1.11] - 2026-12-03
 
 ### Added（if 语句）
@@ -14,7 +45,7 @@
   对 `const` 赋值在解析期拒绝。
 - `pub const VERSION`：crate 版本号，供清单头与下游日志引用。
 - `xcheck/` 成员（包名 `cargo-xcheck`，不发布）：`cargo xcheck sites|manifest|report`，
-  扫描 GraphQL 源码里的 `@filter(js: …)` 站点、用与运行期同版本的
+  扫描 GraphQL 源码里的 `@filter(js: …)` 内嵌谓词、用与运行期同版本的
   `async-graphql-parser` 解码、生成 `\u{1e}` 分隔的清单并做编译与漂移门禁。
   详见 `xcheck/README.md`。
 
@@ -72,10 +103,9 @@
 
 ### Fixed（第十三轮审计 · 文档一致性专项，纯文档修订）
 
-- **审计章数字过期**：README 写「124 条语料 → 107 可编译；30 808 组」，上游语料
-  演进后重抽实测为「122 条 → 114 可编译；33 126 组」。改为注明以 `compare` 重跑
-  为准，并提示重抽前清空 gitignored 的 corpus 目录（本轮发现 2 个陈旧 .js 使
-  计数虚高，已清理）。
+- **审计章数字过期**：README 里写死的样本条数与对拍组数会随上游演进失真，重抽
+  时混入陈旧文件还会让计数虚高。改为注明以 `compare` 重跑为准，并提示重抽前清空
+  gitignored 的 corpus 目录。
 - **`typeof` 双角色加注**：不支持清单注明「仅限谓词求值」——`nulls` 编译期检查
   API 需要识别 `typeof x === "undefined"` 写法，原文两处并列易误读为矛盾。
 - **`["length"]` 限定补全**：语义表注明「行数据中的字符串与数组」支持，
@@ -185,8 +215,8 @@
 - **算术**：`-`、`*`、`/`，双侧 `ToNumber` 后按 f64 计算；`x/0` → `±Inf`、
   `0/0` → `NaN`，与 JS 一致。`+`、`%` 仍契约外。
 - **`Math.floor`**：线性/相对窗口计算需要，只开放这一个方法。
-- **审计**：新增 `audit dates`（16 条站点形态 × 22 行 × 2 组 params = 704 组）与
-  rquickjs 0.6.2 逐行对拍：硬差异 0；另单列 19 组「已知宽容差异」——quickjs 对
+- **审计**：新增 `audit dates`（一组日期形态 × 行 × params 的组合矩阵）与
+  rquickjs 0.6.2 逐行对拍：硬差异 0；另单列一组「已知宽容差异」——quickjs 对
   非法日历日做溢出滚动（`2024-02-30` → 3/1），本 crate 按规范取 `NaN`（fail-closed）。
 
 ### Changed
@@ -269,8 +299,8 @@
   可选链短路的哨兵先归一成 `undefined` 再判空，因此 `item?.a ?? b` 在 `item` 缺失时取 `b`。
   编译期与 `&&`/`||` 同层混用直接报 `Syntax`（`a || b ?? c` 必须写成 `(a || b) ?? c`），
   左值常量可折叠；`??=` 仍按"赋值"拒绝。
-  差分验证：`audit nullish` 11 条表达式 × 28 行 = 308 组，与 rquickjs 0.6.2 零差异；
-  业务语料回归 30 770 组硬差异 0。
+  差分验证：`audit nullish` 覆盖常量与可选链的交叉组合，与 rquickjs 0.6.2 零差异；
+  业务样本回归零硬差异。
 
 ### Fixed（第六轮复查 · 检查侧与 ASI）
 
@@ -289,9 +319,9 @@
   现在剥括号后再判 `E_MAP_VALUE_MIXED`。
 - **折叠掩盖 TypeError**：`item.detail[-1]`（detail 可空、没写 `?.`）原先把下标折成
   `undefined` 并不报错，JS 实为 TypeError；可空性判定改为排在折叠之前。
-- **ASI**：第五轮"声明必须带 `;`"会拒掉换行结尾的合法声明（业务语料 14 条，107→93）。
+- **ASI**：第五轮"声明必须带 `;`"会拒掉换行结尾的合法声明（一批换行结尾的合法声明被误拒）。
   词法器现在记录"记号前是否跨行"（含块注释内换行），声明以 `;` 或换行结束：同一行的
-  `const a = 1 a === 1` 仍报 `Syntax`，换行写法恢复可编译（107/124）。
+  `const a = 1 a === 1` 仍报 `Syntax`，换行写法恢复可编译。
   行注释同时支持 CR-only 行尾。
 - **`nulls` 覆盖**：宽松 `x == void 0` / `void 0 == x` 原先完全不入账，现在记为宽松
   undefined（distinct 模式的调用方看得到）；`typeof` 形态文案不再写死 `===`。
@@ -321,7 +351,7 @@
 
 - 仓库骨架：`Cargo.toml`（edition 2024、MSRV 1.85、运行时零依赖、无 feature）、
   CI（fmt / clippy `-D warnings` / test / doc）、MIT LICENSE、`.gitignore`、
-  `audit/`（`publish = false`，语料目录不入库）。
+  `audit/`（`publish = false`，样本目录不入库）。
 - 值模型：`Kind`（Null/Bool/Number/String/Array/Object）、
   `Data<'a>` 只读 Copy 游标（`kind`/`get`/`at`/`len`/`as_str`/`as_f64`/`as_bool`）。
 - 错误模型：`Error`、`ErrorKind`（Syntax/Unsupported/Type/Runtime/Limit），带源码偏移。
@@ -342,10 +372,10 @@
   唯一判等语义：类型敏感严格相等（`[22].includes("22")` 为 false）。
 - `M4` 分层基准 `examples/bench.rs`：4 子句混合 **135 ns/行**、单 `.includes`（3/25/40 元素）**26–33 ns/行**，
   计数 allocator 实测 200k 行**热路径 0 次分配**（2026-11-30 Apple Silicon 复测）。
-- `M5` 审计闭环（`audit/`，`publish = false`）：从仓库提取 124 条 `@filter` 语料；
-  用 **rquickjs 0.6.2**（生产 pin）复刻 `directive.rs` 的拼接与逐行 `eval::<bool>` 做 goldens；
+- `M5` 审计闭环（`audit/`，`publish = false`）：从业务侧提取 `@filter` 样本；
+  用 **rquickjs 0.6.2**（生产 pin）复刻生产侧拼接与逐行 `eval::<bool>` 做 goldens；
   派生行生成器按字段值域扫描 + 字段对组合，每表达式最多 160 行、12 组 params。
-  结果：107 条可编译 × 30 808 组对拍 → **零差异**（硬差异 0 / 放宽 0）。
+  结果：可编译样本全量对拍 → **零差异**（硬差异 0 / 放宽 0）。
 - `M4` 适配示例 `examples/serde_json_adapter.rs`：两种数据源收敛为 `enum AnyVal` + 协变 impl，可直接照搬到调用方。
 - 测试：28 条（语义层 12 + 集成 16），含可选链短路、缺失键、`!= null`、UTF-16 长度、类型敏感相等。
 
@@ -386,7 +416,7 @@
 - **`String(n)` 等距 tie 记录为已知边界**：f64 精确值落在两个最短十进制表示的
   中点时（如 `771558860699787.3` 真实值 `.25`），ECMAScript 取偶数尾数（`.2`）、
   Rust `{:e}` 取 `.3`。这类值极罕见（约 20000 个随机 f64 中 5 个，与 `compile.rs` 注释同口径），
-  且谓词语料不含模板常量数字比较，不引入高精度判定，保留零依赖与热路径开销。
+  且真实谓词不含模板常量数字比较，不引入高精度判定，保留零依赖与热路径开销。
 - **`nulls` 一个运算符只记一条判别**：`void 0 === null` 曾在同一 offset 记两条
   （`VoidZero` + `StrictNull`），合并模型下报两条 `E_NULL_STRICT`；现按 offset 去重。
   `void` 操作数支持任意层括号（`void (((0)))`）。
@@ -486,9 +516,9 @@
 ### Notes
 
 - 模板字面量只支持常量片段，运行期片段（`` `code_${item.id}` ``）回 `Unsupported`——**不做 arena 补丁**：
-  实测 124 条业务语料里表达式内 0 处真模板，动态拼接应在调用方静态化（值搬 `params`）。
+  实测业务样本里表达式内无真模板，动态拼接应在调用方静态化（值搬 `params`）。
 - 字面量数组**不做**「展开成 N 个 `x === "a" || x === "b"`」：展开会把被比较的路径求值 N 次，
   而 `item.status.status_id` 这类多段路径每段的键比较都不便宜。判据是「1 次路径 + N 次值比较」优于「N 次路径」。
-- 阈值 32 来自 `N·log₂N` 与 SipHash/FxHash 的固定开销估算，未做系统性扫描；语料中最大数组 25 元素，
-  因此二分档是当前唯一被真实覆盖的路径。
+- 阈值 32 来自 `N·log₂N` 与 SipHash/FxHash 的固定开销估算，未做系统性扫描；样本里的数组规模都在二分档内，
+  哈希档尚未被真实数据覆盖。
 - `Data<'a>` 与 `eval(&'a self)` 是为零分配借用字符串而加的生命周期，适配器需写成协变态 `impl<'a, 'x: 'a>`。

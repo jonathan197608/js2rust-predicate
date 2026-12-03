@@ -1,7 +1,7 @@
-//! 语料一致性冒烟工具：把目录里每个文件当一条表达式编译，按失败原因分类。
+//! 样本一致性冒烟工具：把目录里每个文件当一条表达式编译，按失败原因分类。
 //!
 //! 跑法：`cargo run --release --example corpus_check -- <dir>`
-//! 语料本身不入库，只在本地跑。
+//! 样本本身不入库，只在本地跑。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
