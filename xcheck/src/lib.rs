@@ -33,6 +33,16 @@ pub fn manifest_body(unique: &[Site]) -> String {
     body
 }
 
+/// 工具与所链接编译器的版本：确认装的是哪一版，避免拿旧二进制判新源码。
+pub fn version() -> String {
+    format!(
+        "cargo-xcheck {} · js2rust-predicate {} · {}",
+        env!("CARGO_PKG_VERSION"),
+        js2rust_predicate::VERSION,
+        PARSER
+    )
+}
+
 /// 完整清单文本：首行记 crate/parser/正文指纹，之后是正文。
 pub fn manifest_text(unique: &[Site]) -> String {
     let body = manifest_body(unique);
@@ -46,6 +56,7 @@ pub fn manifest_text(unique: &[Site]) -> String {
 
 /// 门禁：任一检查不通过返回 `false`（调用方据此设置退出码）。
 pub fn report(root: &Path, manifest_path: &Path) -> bool {
+    println!("       版本 {}", version());
     let scan = scan::scan(root);
     let unique = scan.unique();
     let mut ok = true;
@@ -139,5 +150,24 @@ fn diff_hint(expected: &[u8], actual: &[u8]) -> String {
         std::cmp::Ordering::Equal => "长度相同但内容不同".to_string(),
         std::cmp::Ordering::Less => format!("清单多处 {} 字节", actual.len() - expected.len()),
         std::cmp::Ordering::Greater => format!("清单少 {} 字节", expected.len() - actual.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_version_tracks_compiler_version() {
+        // 同一仓库一起发版，两个版本号必须同步，否则「装的哪一版」又说不清
+        assert_eq!(env!("CARGO_PKG_VERSION"), js2rust_predicate::VERSION);
+    }
+
+    #[test]
+    fn version_reports_tool_and_compiler() {
+        let v = version();
+        assert!(v.contains(env!("CARGO_PKG_VERSION")), "{v}");
+        assert!(v.contains(js2rust_predicate::VERSION), "{v}");
+        assert!(v.contains(PARSER), "{v}");
     }
 }

@@ -4,6 +4,7 @@
 //! cargo xcheck sites    [--root <dir>]                      站点清单
 //! cargo xcheck manifest [--root <dir>] [--out <file>]       生成 / 刷新清单
 //! cargo xcheck report   --manifest <file> [--root <dir>]     门禁（非零退出即失败）
+//! cargo xcheck version                                       工具与编译器版本
 //! ```
 //!
 //! `--root` 缺省为当前目录；`--out` 缺省为 `<root>/filter-manifest.txt`；
@@ -20,6 +21,13 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("xcheck") {
         args.remove(0);
+    }
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--version" | "-V" | "version")
+    ) {
+        println!("{}", cargo_xcheck::version());
+        return ExitCode::SUCCESS;
     }
     let Some(command) = args.first().cloned() else {
         usage();
@@ -74,7 +82,7 @@ fn main() -> ExitCode {
 
 fn usage() {
     eprintln!(
-        "用法：cargo xcheck <sites|manifest|report> [--root <dir>] [--out|--manifest <file>]"
+        "用法：cargo xcheck <sites|manifest|report|version> [--root <dir>] [--out|--manifest <file>]"
     );
 }
 

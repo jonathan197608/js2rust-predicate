@@ -2,6 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.13] - 2026-12-03
+
+### Added
+
+- `cargo xcheck version`（等价 `--version` / `-V`）打印 `cargo-xcheck` 自身版本、
+  链接的 `js2rust-predicate` 版本与解析器版本；`report` 开头也会打一行，避免拿旧
+  二进制去判新源码却看不出来。
+
 ## [0.1.12] - 2026-12-03
 
 ### Fixed（审计 · Date 经局部变量逃逸）

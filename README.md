@@ -21,6 +21,7 @@ zero dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 ·
 
 ```text
 cargo install --path xcheck
+cargo xcheck version            # 确认装的工具与编译器是哪一版
 cargo xcheck report --root <源码目录> --manifest <清单文件>
 ```
 

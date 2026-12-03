@@ -18,6 +18,7 @@ cargo install --path xcheck          # 在 js2rust-predicate 仓库根目录
 cargo xcheck sites
 cargo xcheck manifest
 cargo xcheck report
+cargo xcheck version      # 或 --version：看工具链接的编译器版本
 ```
 
 ## 三条命令
@@ -27,6 +28,7 @@ cargo xcheck report
 | `cargo xcheck sites [--root <dir>]` | 列出全部站点（位置、静态/动态、字符数）与去重计数 | 有解析失败即 1 |
 | `cargo xcheck manifest [--root <dir>] [--out <file>]` | 重新生成清单，`--out` 缺省 `<root>/filter-manifest.txt` | 有解析失败即 1，不写文件 |
 | `cargo xcheck report --manifest <file> [--root <dir>]` | 唯一门禁：解析、动态文本、编译、清单漂移 | 任一不过即 1 |
+| `cargo xcheck version` / `--version` | 打印自身版本与链接的 `js2rust-predicate` 版本 | 0 |
 
 `--root` 缺省为当前目录；`report` 必须显式给 `--manifest`，不在仓库里猜路径。
 CI 里跑 `cargo xcheck report --root <dir> --manifest <file>`，失败即 fail job，
