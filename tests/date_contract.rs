@@ -237,3 +237,24 @@ fn date_identity_through_slots_is_rejected_at_compile_time() {
     // `==` 不走引用比较（JS 走 ToPrimitive），编译期放行，由求值期决定
     compile("var d = new Date(0)\nd == d").expect("`==` 不在编译期拒绝面内");
 }
+
+#[test]
+fn date_identity_through_logical_operators_is_rejected_at_compile_time() {
+    // `&&`/`||`/`??` 返回操作数本身，Date 可以不经别名就落进槽位；
+    // 漏掉这条会让 `a === b` 通过编译、到求值期才报错（正是启动期拒绝要消灭的形态）
+    for src in [
+        "var a = 1 && new Date(0)\nvar b = new Date(0)\na === b",
+        "var a = null ?? new Date(0)\nvar b = new Date(0)\na === b",
+        "var a = 0 || new Date(0)\nvar b = new Date(0)\na === b",
+        "var d = new Date(0)\nvar e = d && d\nd === e",
+        "var d = new Date(0)\nvar e = 0 || d\nd === e",
+        "var a = new Date(0) && new Date(1)\nvar b = new Date(0)\na !== b",
+    ] {
+        unsupported(src);
+    }
+    // 槽位里是原始值时不误伤
+    assert!(truth("var a = 0 || 5\nvar b = 5\na === b"));
+    assert!(truth("var a = new Date(0) && 5\nvar b = 5\na === b"));
+    // 条件里的 Date 不构成「两侧都是 Date」的引用比较
+    compile("if (1 && new Date(0)) { } true").expect("条件里的 Date 不参与 `===`");
+}

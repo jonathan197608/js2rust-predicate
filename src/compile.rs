@@ -243,12 +243,26 @@ fn mark_date_slots(stmts: &[AstStmt], mark: &mut [bool], changed: &mut bool) {
     }
 }
 
-/// 表达式的值是否可能为 Date：字面 `new Date(…)`、括号包裹，或指向已标记槽位的别名。
+/// 表达式的值是否可能为 Date：字面 `new Date(…)`、括号包裹、指向已标记槽位的别名，
+/// 以及逻辑运算的结果——JS 的 `&&`/`||`/`??` 返回**操作数本身**而不是布尔值，
+/// `var a = 1 && new Date(0)` 里 `a` 就是 Date；漏掉这条就会被 `a === b` 逃到求值期。
 fn is_date_like(e: &Expr, mark: &[bool]) -> bool {
     match e {
         Expr::DateNew(_) => true,
         Expr::Group(inner) => is_date_like(inner, mark),
         Expr::Local(slot) => mark.get(usize::from(*slot)).copied().unwrap_or(false),
+        // `lhs && rhs`：lhs 为真（Date 恒真）时取 rhs；lhs 为假时不可能是 Date
+        Expr::Binary {
+            op: BinOp::And,
+            rhs,
+            ..
+        } => is_date_like(rhs, mark),
+        // `lhs || rhs` / `lhs ?? rhs`：两者都可能原样成为结果
+        Expr::Binary {
+            op: BinOp::Or | BinOp::Nullish,
+            lhs,
+            rhs,
+        } => is_date_like(lhs, mark) || is_date_like(rhs, mark),
         _ => false,
     }
 }

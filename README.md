@@ -87,7 +87,7 @@ Infinity`）；遮蔽它们（`const NaN = ...`）编译期拒绝。
 - 真值恒真（`!new Date(0)` 为 `false`）；
 - `==` 与数字/布尔/null/undefined 比较恒 `false`（`new Date(0) == 0` 为 `false`）；
   与字符串或 Date 比较需要 `Date.prototype.toString` 或引用身份 → 求值期 `Unsupported`；
-- `===` 两侧都是 Date 需要引用身份 → `Unsupported`（编译期拒绝，经局部变量传递的同样拦）；Date 与原始值类型必不同，恒 `false`；
+- `===` 两侧都是 Date 需要引用身份 → `Unsupported`（编译期拒绝；经局部变量、别名与 `&&`/`||`/`??` 传递的同样拦）；Date 与原始值类型必不同，恒 `false`；
 - 字符串方法参数/模板插值遇到 Date 一律 fail-closed（默认 ToString 是本地化时间串）；
   `parseInt(date)` 为 `NaN`；
 - `Date.now()` 返回**整数**毫秒；`new Date(number)` 按 TimeClip 向零取整、`-0` 归一为
