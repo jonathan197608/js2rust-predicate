@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-xcheck"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "async-graphql-parser",
  "async-graphql-value",
@@ -122,7 +122,7 @@ checksum = "697a13f3b1842f3983d0b2042480671c61e80d0e22c0ac3e95e8bdd680986c90"
 
 [[package]]
 name = "js2rust-predicate"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "js2rust-jsrt",
  "serde_json",

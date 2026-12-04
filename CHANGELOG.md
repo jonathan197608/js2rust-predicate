@@ -2,7 +2,7 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [0.1.18] - 2026-12-04
 
 ### Changed（工具链对齐）
 
@@ -11,6 +11,10 @@
   `oxc 0.149` 声明的下限，因此也是两边能取的唯一「统一值」（1.89 无法解析
   oxc）。edition 两仓库均为 2024。
 - CI 的 `msrv` job 跟随到 1.96；`xcheck` 同步。
+- MSRV 抬高后 clippy 重新允许 let 链，顺带收敛 5 处风格点：`chain.rs` /
+  `compile.rs` 三处嵌套 `if` 折叠为 let 链（含 0.1.17 为兼容 1.85 拆开的
+  `reject_date_identity`，现恢复 let 链）；`set.rs` 的 `chunks_exact` 换成
+  `as_chunks::<8>()`。行为不变（231 项测试原样通过）。
 
 ## [0.1.17] - 2026-12-04
 
