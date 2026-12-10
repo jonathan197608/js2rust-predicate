@@ -29,8 +29,11 @@
   `<root>/target/filter_manifest.txt`：清单是生成物，不再往源码树里写。
 - 新增 `--exclude <dir>`（可重复）：`sites` / `manifest` / `report` 都能排除
   vendored 工具目录等，与内置 `SKIP_DIRS` 叠加。
-- 工作区 `default-members` 增加 `xcheck` / `xcheck-core`：CI 的 `cargo test` 与
-  `cargo clippy` 此前只覆盖根包，工具侧代码其实一直没被跑到。
+- **工具侧纳入 CI**：`ci.yml` 的 clippy / test / doc 改用
+  `--workspace --exclude audit`。此前只覆盖根包，`xcheck` 的测试其实一直没被跑到；
+  `audit` 仍排除——它拉 `rquickjs`，只为人工审计，不进构建与发布链路。
+- `default-members` 保持 `["."]`：`cargo publish` 在 workspace 根按默认成员选包，
+  把 `publish = false` 的成员放进去会直接报 `cannot be published`。
 
 ### Removed
 

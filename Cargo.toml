@@ -31,9 +31,10 @@ serde_json = "1"
 
 [workspace]
 members = [".", "audit", "xcheck", "xcheck-core"]
-# xcheck-core 承担消费方 build.rs 的生成逻辑，必须进默认成员，
-# 否则 CI 的 `cargo test` / `cargo clippy` 根本碰不到它
-default-members = [".", "xcheck", "xcheck-core"]
+# 默认成员只留根包：`cargo publish` 在 workspace 根按默认成员选包，
+# 把 publish = false 的成员放进来会直接报「cannot be published」。
+# 工具侧的测试覆盖改由 ci.yml 用 --workspace --exclude audit 显式指定。
+default-members = ["."]
 
 [profile.release]
 opt-level = 3
