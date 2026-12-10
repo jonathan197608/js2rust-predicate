@@ -20,6 +20,7 @@ mod dates;
 mod extract;
 mod fuzz;
 mod legacy;
+mod lenient;
 mod nullish;
 mod rows;
 mod strings;

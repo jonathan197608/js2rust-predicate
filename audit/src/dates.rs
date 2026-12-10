@@ -13,22 +13,8 @@ use js2rust_predicate::compile;
 
 use crate::adapt::Json;
 use crate::legacy::{Legacy, Outcome};
-
-/// quickjs 的 ISO 解析会接受非法日历日并向后溢出（`2024-02-30` → 3 月 1 日），
-/// 原生侧按 `NaN` 处理（fail-closed，比较恒 false）。这类行单独计数，不算硬差异。
-/// quickjs 接受而本 crate 契约外取 NaN 的字符串（单列软计数，不算硬差异）：
-/// - 非法日历日：quickjs 向后溢出滚动（`2024-02-30` → 3 月 1 日）；
-/// - 斜杠/单值年份/自然语言：实现相关 legacy 解析（`2024/01/01`、`1`、`Jan 1 2024`），
-///   语义不稳定，契约明确取 NaN（见 README「日期与算术」）。
-const LENIENT_DATES: &[&str] = &[
-    "2024-02-30",
-    "2023-02-29",
-    "2024/01/01",
-    "01/02/2024",
-    "1",
-    "2001",
-    "Jan 1 2024",
-];
+// 软计数清单与 compare 共用，避免两处漂移（audit/src/lenient.rs）。
+use crate::lenient::LENIENT_DATES;
 
 const EXPRS: &[&str] = &[
     // 站点形态：绝对阈值
