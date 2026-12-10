@@ -1,5 +1,6 @@
 /target
 .temp/
+.idea/
 audit/corpus/
 audit/reports/
 audit/tap/
