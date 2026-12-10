@@ -2,6 +2,42 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.19] - 2026-12-10
+
+### Added（清单生成下沉到库，`build.rs` 一句话）
+
+- **新成员 `xcheck-core`**（lib `xcheck_core`，`publish = false`）：把扫描、去重、
+  清单渲染、门禁报告从 `cargo-xcheck` 抽成库，CLI 与消费方 `build.rs` 共用同一份
+  实现，仓库里不再有第二份扫描代码。
+- **`xcheck_core::build::emit()`**：消费方 `build.rs` 一句话把清单生成到
+  `$OUT_DIR/filter_manifest.txt`，并注入 `FILTER_MANIFEST_SHA256` 供二进制自证。
+  `emit_with(|o| …)` 可改根目录 / 输出路径 / 排除目录 / 是否试编译；`Options::at`
+  供测试与自定义入口直接给定路径。
+  - 根目录从 `CARGO_MANIFEST_DIR` 向上找最近的 `[workspace]`，不硬编码 `..`；
+  - 按源码文件所在的顶层目录声明 `rerun-if-changed`（目录递归，新增文件也能
+    捕获；根下散文件只盯文件本身，否则 `target/` 会被算进监视范围）；
+  - 写前比对，内容不变不落盘；成功不打日志（build script 的 stdout 会被 cargo
+    缓存重放，每次构建都喊「已更新」只会误导），只有零站点才 `cargo:warning`；
+  - 解析失败、仍有 `${`/`%s`/`$` 插值、编译器不支持，一律 `panic` 并带 `path:line`；
+  - 生成端排序按字节、路径统一 `/`、行尾 LF，同树跨平台字节一致。
+
+### Changed
+
+- `cargo xcheck report` 的 `--manifest` 变为**可选**：不给就跳过「清单」项
+  （清单改由 `build.rs` 生成），解析 / 动态文本 / 编译三项照旧。
+- `cargo xcheck manifest` 的默认输出从 `<root>/filter-manifest.txt` 改为
+  `<root>/target/filter_manifest.txt`：清单是生成物，不再往源码树里写。
+- 新增 `--exclude <dir>`（可重复）：`sites` / `manifest` / `report` 都能排除
+  vendored 工具目录等，与内置 `SKIP_DIRS` 叠加。
+- 工作区 `default-members` 增加 `xcheck` / `xcheck-core`：CI 的 `cargo test` 与
+  `cargo clippy` 此前只覆盖根包，工具侧代码其实一直没被跑到。
+
+### Removed
+
+- `xcheck/` 里重复的 `scan.rs` / `sha256.rs`（已迁入 `xcheck-core`）；
+  `cargo-xcheck` 不再直接依赖 `async-graphql-parser` / `async-graphql-value`。
+
+
 ## [0.1.18] - 2026-12-04
 
 ### Changed（工具链对齐）

@@ -83,18 +83,39 @@ impl Scan {
     }
 }
 
+/// 扫描 `root` 下全部站点（不额外排除任何目录）。
 pub fn scan(root: &Path) -> Scan {
-    let mut out = Scan::default();
+    scan_excluding(root, &[])
+}
+
+/// 扫描 `root` 下全部站点，`excludes` 是额外的目录名或相对路径
+/// （如 vendored 工具目录），与内置的 `SKIP_DIRS` 叠加。
+pub fn scan_excluding(root: &Path, excludes: &[String]) -> Scan {
+    let files = source_files(root, excludes);
+    scan_files(root, &files)
+}
+
+/// 只走目录、不读内容：列出全部候选源文件（已排序）。
+///
+/// build.rs 侧用它一次拿到「该监视哪些目录」和「该扫哪些文件」，
+/// 避免为了 `rerun-if-changed` 再遍历一遍。
+pub fn source_files(root: &Path, excludes: &[String]) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    collect(root, &mut files);
+    collect(root, root, excludes, &mut files);
     files.sort();
+    files
+}
+
+/// 对已排好序的文件列表做扫描。
+pub fn scan_files(root: &Path, files: &[PathBuf]) -> Scan {
+    let mut out = Scan::default();
     for file in files {
-        scan_file(root, &file, &mut out);
+        scan_file(root, file, &mut out);
     }
     out
 }
 
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect(root: &Path, dir: &Path, excludes: &[String], out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -102,16 +123,32 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
-            if SKIP_DIRS.contains(&name.as_str()) {
+            if SKIP_DIRS.contains(&name.as_str()) || excluded(root, &path, excludes) {
                 continue;
             }
-            collect(&path, out);
+            collect(root, &path, excludes, out);
         } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
             && EXTS.contains(&ext)
         {
             out.push(path);
         }
     }
+}
+
+/// 目录名或相对路径命中排除项即跳过。
+fn excluded(root: &Path, path: &Path, excludes: &[String]) -> bool {
+    if excludes.is_empty() {
+        return false;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let rel = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    excludes
+        .iter()
+        .any(|pattern| pattern == name.as_ref() || pattern == &rel)
 }
 
 fn scan_file(root: &Path, path: &Path, out: &mut Scan) {

@@ -1,0 +1,19 @@
+[package]
+name = "xcheck-core"
+version = "0.1.19"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+description = "扫描 GraphQL 源码里的 `@filter(js:)` 站点、生成 filter 清单：`cargo-xcheck` 与消费方 build.rs 共用同一份实现"
+repository = "https://github.com/jonathan197608/js2rust-predicate"
+publish = false
+
+[lib]
+name = "xcheck_core"
+
+[dependencies]
+# 与消费方运行期锁同一版本：块字符串缩进、转义都在这里解，
+# 不手写 dedent，否则清单文本与运行期拿到的文本会差一个字节
+js2rust-predicate = { path = "..", version = "0.1" }
+async-graphql-parser = "=7.2.1"
+async-graphql-value = "=7.2.1"

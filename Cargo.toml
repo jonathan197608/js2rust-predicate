@@ -1,6 +1,6 @@
 [package]
 name = "js2rust-predicate"
-version = "0.1.18"
+version = "0.1.19"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
@@ -30,8 +30,10 @@ js2rust-jsrt = { version = "0.1", default-features = false }
 serde_json = "1"
 
 [workspace]
-members = [".", "audit", "xcheck"]
-default-members = ["."]
+members = [".", "audit", "xcheck", "xcheck-core"]
+# xcheck-core 承担消费方 build.rs 的生成逻辑，必须进默认成员，
+# 否则 CI 的 `cargo test` / `cargo clippy` 根本碰不到它
+default-members = [".", "xcheck", "xcheck-core"]
 
 [profile.release]
 opt-level = 3

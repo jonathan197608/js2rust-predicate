@@ -1,6 +1,6 @@
 [package]
 name = "cargo-xcheck"
-version = "0.1.18"
+version = "0.1.19"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
@@ -11,8 +11,6 @@ publish = false
 name = "cargo_xcheck"
 
 [dependencies]
-js2rust-predicate = { path = "..", version = "0.1" }
-# 与消费方运行期锁同一版本：块字符串缩进、转义都在这里解，
-# 不手写 dedent，否则清单文本与运行期拿到的文本会差一个字节
-async-graphql-parser = "=7.2.1"
-async-graphql-value = "=7.2.1"
+# 扫描 / 渲染 / 门禁只有一份实现：与消费方 build.rs 共用 xcheck-core，
+# 本 crate 只剩参数解析与退出码
+xcheck-core = { path = "../xcheck-core", version = "0.1" }

@@ -18,17 +18,27 @@ zero transitive dependencies · no features · `#![forbid(unsafe_code)]` · edit
 
 ## 仓库里的工具
 
-`xcheck/`（包名 `cargo-xcheck`，`publish = false`）提供 `cargo xcheck`：
-扫描 GraphQL 源码里 `@filter(js: …)` 形态的内嵌谓词，生成 `\u{1e}` 分隔的清单，
-并对每条文本做解析、编译与漂移门禁：
+`xcheck-core/`（lib `xcheck_core`）+ `xcheck/`（包名 `cargo-xcheck`），两个都
+`publish = false`。扫描、去重、清单渲染、门禁只有一份实现，放在 `xcheck-core` 里，
+两个入口共用：
+
+```rust,ignore
+// 消费方 build.rs：一句话把清单生成到 $OUT_DIR，再 include_str! 内联
+fn main() {
+    xcheck_core::build::emit();
+}
+```
 
 ```text
 cargo install --path xcheck
-cargo xcheck version            # 确认装的工具与编译器是哪一版
-cargo xcheck report --root <源码目录> --manifest <清单文件>
+cargo xcheck version                          # 确认装的工具与编译器是哪一版
+cargo xcheck report --root <源码目录>          # 解析 / 动态文本 / 编译三项门禁
+cargo xcheck manifest --out target/xxx.txt    # 需要留档时生成一份
 ```
 
-细节见 `xcheck/README.md`。主 crate 运行时只剩 `js2rust-jsrt` 的零依赖 `date` 模块，工具链依赖只在 `xcheck/` 里。
+清单是生成物：不进仓库、不做跨分支合并的基线。细节见 `xcheck-core/README.md`
+与 `xcheck/README.md`。主 crate 运行时只剩 `js2rust-jsrt` 的零依赖 `date` 模块，
+工具链依赖（含 `async-graphql-parser`）只在 `xcheck-core/` 里。
 
 ## 用法
 

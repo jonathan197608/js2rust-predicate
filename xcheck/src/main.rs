@@ -1,21 +1,23 @@
 //! `cargo xcheck` —— GraphQL 源码里 `@filter(js: …)` 内嵌谓词的门禁。
 //!
 //! ```text
-//! cargo xcheck sites    [--root <dir>]                      站点清单
-//! cargo xcheck manifest [--root <dir>] [--out <file>]       生成 / 刷新清单
-//! cargo xcheck report   --manifest <file> [--root <dir>]     门禁（非零退出即失败）
-//! cargo xcheck version                                       工具与编译器版本
+//! cargo xcheck sites    [--root <dir>] [--exclude <dir>]...   站点清单
+//! cargo xcheck manifest [--root <dir>] [--out <file>]         生成 / 刷新清单
+//! cargo xcheck report   [--manifest <file>] [--root <dir>]     门禁（非零退出即失败）
+//! cargo xcheck version                                        工具与编译器版本
 //! ```
 //!
-//! `--root` 缺省为当前目录；`--out` 缺省为 `<root>/filter-manifest.txt`；
-//! `report` 不给 `--manifest` 直接报用法错误，不在仓库里猜路径。
+//! `--root` 缺省为当前目录；`--out` 缺省为 `<root>/target/filter_manifest.txt`
+//! （不再是仓库根的 `filter-manifest.txt`：清单是生成物，别往源码树里写）。
+//! `report` 不给 `--manifest` 时跳过「清单」项——清单改由消费方 `build.rs`
+//! 生成到 `OUT_DIR`，仓库里不再有可比基线。
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use cargo_xcheck::scan::scan;
+use cargo_xcheck::scan::scan_excluding;
 
-const DEFAULT_MANIFEST: &str = "filter-manifest.txt";
+const DEFAULT_MANIFEST: &str = "target/filter_manifest.txt";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,18 +39,20 @@ fn main() -> ExitCode {
 
     let mut root = PathBuf::from(".");
     let mut target: Option<PathBuf> = None;
+    let mut excludes: Vec<String> = Vec::new();
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         let value = match it.next() {
-            Some(v) => PathBuf::from(v),
+            Some(v) => v.clone(),
             None => {
-                eprintln!("{flag} 缺少路径");
+                eprintln!("{flag} 缺少取值");
                 return ExitCode::from(2);
             }
         };
         match flag.as_str() {
-            "--root" => root = value,
-            "--out" | "--manifest" => target = Some(value),
+            "--root" => root = PathBuf::from(value),
+            "--out" | "--manifest" => target = Some(PathBuf::from(value)),
+            "--exclude" => excludes.push(value),
             other => {
                 eprintln!("未知参数 {other}");
                 usage();
@@ -58,15 +62,10 @@ fn main() -> ExitCode {
     }
 
     match command.as_str() {
-        "sites" => sites(&root),
-        "manifest" => manifest(&root, target),
+        "sites" => sites(&root, &excludes),
+        "manifest" => manifest(&root, target, &excludes),
         "report" => {
-            let Some(manifest) = target else {
-                eprintln!("report 需要 --manifest <file>");
-                usage();
-                return ExitCode::from(2);
-            };
-            if cargo_xcheck::report(&root, &manifest) {
+            if cargo_xcheck::report_excluding(&root, target.as_deref(), &excludes) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)
@@ -82,12 +81,13 @@ fn main() -> ExitCode {
 
 fn usage() {
     eprintln!(
-        "用法：cargo xcheck <sites|manifest|report|version> [--root <dir>] [--out|--manifest <file>]"
+        "用法：cargo xcheck <sites|manifest|report|version> \
+         [--root <dir>] [--out|--manifest <file>] [--exclude <dir>]..."
     );
 }
 
-fn sites(root: &std::path::Path) -> ExitCode {
-    let scan = scan(root);
+fn sites(root: &std::path::Path, excludes: &[String]) -> ExitCode {
+    let scan = scan_excluding(root, excludes);
     for site in &scan.sites {
         let flag = match site.dynamic() {
             Some(form) => format!("动态{form}"),
@@ -114,8 +114,8 @@ fn sites(root: &std::path::Path) -> ExitCode {
     }
 }
 
-fn manifest(root: &std::path::Path, target: Option<PathBuf>) -> ExitCode {
-    let scan = scan(root);
+fn manifest(root: &std::path::Path, target: Option<PathBuf>, excludes: &[String]) -> ExitCode {
+    let scan = scan_excluding(root, excludes);
     for failure in &scan.failures {
         eprintln!("{}:{} {}", failure.path, failure.line, failure.reason);
     }
