@@ -1,7 +1,8 @@
-//! 求值：按节点树走一遍，零分配、无虚表。
+//! Evaluation: a single walk over the node tree, no allocation, no vtable.
 //!
-//! 约束：所有字符串都借用自数据或编译产物（`'a` 同时覆盖两者），
-//! 唯一可能分配的是 `Num` 参与字符串方法时的格式化（现有写法里不存在）。
+//! Constraint: every string is borrowed from the data or from the compilation output (`'a`
+//! covers both); the only potential allocation is formatting when a `Num` takes part in a
+//! string method (a shape the current code never produces).
 
 use std::borrow::Cow;
 use std::marker::PhantomData;
@@ -14,7 +15,7 @@ use crate::semantics;
 use crate::set::Probe;
 use crate::value::{Data, Kind, Val};
 
-/// 与解析器的槽位上限保持一致。
+/// Kept in sync with the parser's slot limit.
 const MAX_SLOTS: usize = 16;
 
 struct Cx<'a, D: Data<'a>> {
@@ -24,12 +25,12 @@ struct Cx<'a, D: Data<'a>> {
 }
 
 impl Program {
-    /// 对一行数据求值。
+    /// Evaluates one row of data.
     ///
-    /// `row` 是 `item`，`params` 是 `params`（未传时为 `undefined`）。
-    /// 两者必须是同一个类型——调用方用一个覆盖两种数据来源的枚举适配器即可。
+    /// `row` is `item` and `params` is `params` (`undefined` when not passed). Both must have
+    /// the same type — an enum adapter covering both data sources is enough.
     ///
-    /// 返回 `Err` 时是否 fail-closed 由调用方决定。
+    /// Whether an `Err` fails closed is the caller's decision.
     pub fn eval<'a, D: Data<'a>>(&'a self, row: D, params: Option<D>) -> Result<bool, Error> {
         // 编译期已知槽位数；固定数组必须容得下，否则是解析器/编译器漂移
         debug_assert!(usize::from(self.slots) <= MAX_SLOTS, "槽位数超出上限");
@@ -59,11 +60,12 @@ fn runtime(msg: &str) -> Error {
     Error::new(ErrorKind::Runtime, msg.to_string())
 }
 
-/// 执行一条语句。
+/// Executes one statement.
 ///
-/// 绑定/赋值与条件共用这个入口：`if` 的条件按 JS 真值判定，并且**只执行命中的
-/// 那一支**——两支中没被选中的路径上任何会报错的求值（例如对 `undefined` 取属性）
-/// 都必须不发生，这是 JS `if` 与"先算两边再选"的本质区别。
+/// Bindings, assignments and conditions share this entry point: an `if` condition uses JS
+/// truthiness and **only the matching branch runs** — no fallible evaluation on the branch
+/// that is not taken (such as reading a property of `undefined`) may happen at all, which is
+/// what separates a JS `if` from "evaluate both sides, then choose".
 fn exec<'a, D: Data<'a>>(
     step: &'a Node,
     cx: &Cx<'a, D>,
@@ -92,10 +94,11 @@ fn exec<'a, D: Data<'a>>(
     }
 }
 
-/// JS 的 ToBoolean，只用于 `if` 条件。
+/// JS `ToBoolean`, used only for `if` conditions.
 ///
-/// 注意 `Date` 是对象，真值恒真（含 Invalid Date）；`NaN`、`0`、`""`、`null`、
-/// `undefined` 为假；数组/对象（含空数组）为真。
+/// Note that `Date` is an object and always truthy (Invalid Date included); `NaN`, `0`,
+/// `""`, `null` and `undefined` are falsy; arrays and objects (empty ones included) are
+/// truthy.
 fn truthy<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
     match v {
         Val::Undefined | Val::Null | Val::ShortCircuit => false,
@@ -106,24 +109,28 @@ fn truthy<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
     }
 }
 
-/// 类型不匹配（JS 里会得到 `undefined` 或抛 TypeError 的形态，这里显式报错）。
+/// A type mismatch (a shape where JS would yield `undefined` or throw a TypeError; here it
+/// is an explicit error).
 fn type_err(msg: &str) -> Error {
     Error::new(ErrorKind::Type, msg.to_string())
 }
 
-/// 是否需要 JS ToPrimitive 才能比较（数组/对象）。严格比较不走这里——
-/// `===` 对引用身份恒 false 是既有契约，与 ToPrimitive 无关。
+/// Whether a comparison needs JS `ToPrimitive` first (arrays and objects). Strict comparison
+/// does not come here: `===` being always false for reference identity is an existing part of
+/// the contract, unrelated to `ToPrimitive`.
 fn needs_to_primitive<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
     matches!(v, Val::Arr(_) | Val::Obj(_) | Val::EmptyObj)
 }
 
-/// 数值域的 ToPrimitive（`-`/`*`/`/`、`Math.floor` 的参数转换）。
+/// `ToPrimitive` in the numeric domain (`-`/`*`/`/` and the argument conversion of
+/// `Math.floor`).
 ///
-/// 数组按 `Array#toString`（join 原始元素，复用 `parseInt`/`new Date` 的同一路径）：
-/// `[]` → `""` → 0、`[1]` → 1、`[1,2]` → `"1,2"` → NaN；引用元素需要完整
-/// ToString → `Unsupported`。对象是 `"[object Object]"`，恒非数字 → NaN
-/// （数据侧字段值不可能携带自定义 `valueOf`，按 JS 普通对象处理）。
-/// 其余类型走 [`semantics::to_number`]（Date 是 time value）。
+/// Arrays follow `Array#toString` (joining primitive elements, reusing the same path as
+/// `parseInt`/`new Date`): `[]` → `""` → 0, `[1]` → 1, `[1,2]` → `"1,2"` → NaN; reference
+/// elements would need a full `ToString` → `Unsupported`. An object is `"[object Object]"`,
+/// never a number → NaN (data-side field values cannot carry a custom `valueOf`, so they are
+/// treated as plain JS objects). Everything else goes through [`semantics::to_number`] (for a
+/// Date that is its time value).
 fn to_primitive_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Result<f64, Error> {
     match v {
         Val::Arr(d) => Ok(semantics::str_to_number(&array_to_js_string(*d)?)),
@@ -133,16 +140,17 @@ fn to_primitive_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Result<f64, Error> {
     }
 }
 
-/// 值是否为 JS 引用类型。`Data` 是零分配游标，没有对象身份信息，
-/// 因此两个引用之间的 `===` / `.includes` / `.indexOf` 无法判定（同一引用
-/// 在 JS 为 true，不同引用为 false）。调用方必须显式报 `Unsupported`，
-/// 不能静默按 false 处理。
+/// Whether the value is a JS reference type. `Data` is an allocation-free cursor with no
+/// object identity, so `===` / `.includes` / `.indexOf` between two references cannot be
+/// decided (the same reference is true in JS, different ones are false). Callers must report
+/// `Unsupported` explicitly instead of silently treating it as false.
 fn needs_identity<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
     matches!(v, Val::Arr(_) | Val::Obj(_) | Val::EmptyObj)
 }
 
-/// 把可选链短路哨兵归一成 `undefined`：只应在**消费值**的地方调用
-/// （比较、真值判断、方法参数、最终结果），链式节点之间必须原样透传。
+/// Normalizes the optional-chain short-circuit sentinel to `undefined`: call it only where a
+/// value is **consumed** (comparisons, truthiness tests, method arguments, the final
+/// result); between chain nodes the sentinel must pass through untouched.
 fn norm<'a, D: Data<'a>>(v: Val<'a, D>) -> Val<'a, D> {
     match v {
         Val::ShortCircuit => Val::Undefined,
@@ -150,12 +158,13 @@ fn norm<'a, D: Data<'a>>(v: Val<'a, D>) -> Val<'a, D> {
     }
 }
 
-/// 标准原型上的方法和属性名。
+/// Names of methods and properties on the standard prototypes.
 ///
-/// 数据模型只保存自有字段；但 JS 里 `"abc".includes` / `[].map` / `({}).toString`
-/// 取到的是函数。游标没有函数值，若静默返回 `undefined`，漏写 `()` 会静默改变
-/// 谓词结果。这里列出常见原型成员，访问时显式 `Unsupported`；未知字段仍按
-/// JS 的缺失属性返回 `undefined`。
+/// The data model keeps own fields only; in JS, however, `"abc".includes` / `[].map` /
+/// `({}).toString` yield functions. A cursor has no function values, and silently returning
+/// `undefined` would silently change the predicate result whenever `()` is forgotten. Common
+/// prototype members are listed here and answer `Unsupported` explicitly when accessed;
+/// unknown fields still behave like a missing JS property and return `undefined`.
 const OBJECT_PROTO: &[&str] = &[
     "constructor",
     "hasOwnProperty",
@@ -341,7 +350,7 @@ fn prototype_error(name: &str) -> Error {
     )
 }
 
-/// 读槽位：越界或未初始化都回错误，绝不用下标 panic。
+/// Reads a slot: out of range or uninitialized both return an error, never an index panic.
 fn slot_ref<'a, D: Data<'a>>(slots: &[Option<Val<'a, D>>], i: u16) -> Result<Val<'a, D>, Error> {
     slots
         .get(usize::from(i))
@@ -350,7 +359,7 @@ fn slot_ref<'a, D: Data<'a>>(slots: &[Option<Val<'a, D>>], i: u16) -> Result<Val
         .ok_or_else(|| runtime("槽位越界或未初始化"))
 }
 
-/// 写槽位。
+/// Writes a slot.
 fn slot_set<'a, D: Data<'a>>(
     slots: &mut [Option<Val<'a, D>>],
     i: u16,
@@ -386,7 +395,7 @@ fn const_to_val<'a, D: Data<'a>>(c: &'a ConstVal) -> Val<'a, D> {
     }
 }
 
-/// JS 字符串化，只在字符串方法/常量数组比较时用到。
+/// JS stringification, used only by string methods and constant-array comparisons.
 fn to_js_string<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<Cow<'a, str>> {
     match v {
         Val::Str(s) => Some(Cow::Borrowed(*s)),
@@ -402,11 +411,12 @@ fn to_js_string<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<Cow<'a, str>> {
     }
 }
 
-/// JS `Array.prototype.toString` 的扁平近似：逗号 join 原始元素。
+/// A flat approximation of JS `Array.prototype.toString`: comma-join the primitive elements.
 ///
-/// `parseInt` 会先把参数转字符串，而 `[1]` 在 JS 里是 `"1"`。数组里一旦出现
-/// 引用元素（嵌套数组/对象），完整 ToString 需要递归与对象身份，超出契约，
-/// 这里显式 `Unsupported`，不能静默退回 NaN。
+/// `parseInt` stringifies its argument first, and `[1]` is `"1"` in JS. As soon as an array
+/// holds reference elements (nested arrays/objects) a full `ToString` would need recursion and
+/// object identity, which is out of contract; that case reports `Unsupported` explicitly
+/// instead of silently falling back to NaN.
 fn array_to_js_string<'a, D: Data<'a>>(d: D) -> Result<String, Error> {
     let mut out = String::new();
     for i in 0..d.len() {
@@ -801,7 +811,8 @@ fn resolve<'a, D: Data<'a>>(
     Ok(v)
 }
 
-/// 单段成员访问，`?.` 使基座为空时整链短路（返回哨兵）。
+/// A single member access; with `?.` an empty base short-circuits the whole chain and the
+/// sentinel is returned.
 fn lookup<'a, D: Data<'a>>(v: Val<'a, D>, name: &str, optional: bool) -> Result<Val<'a, D>, Error> {
     match v {
         Val::Obj(d) => match d.get(name) {
@@ -969,8 +980,8 @@ fn index_into<'a, D: Data<'a>>(
     }
 }
 
-/// 数组的规范数字键：`"0"`/`"12"` 是下标，`"01"`/`"+1"`/`"-1"`/`"a"` 不是
-/// （后者在数组上只是普通属性，取到 undefined）。
+/// A canonical numeric key for an array: `"0"`/`"12"` are indices, while `"01"`/`"+1"`/
+/// `"-1"`/`"a"` are not (those are plain properties on an array and yield `undefined`).
 fn canonical_index(s: &str) -> Option<usize> {
     let b = s.as_bytes();
     if b.is_empty() || !b[0].is_ascii_digit() {
@@ -983,11 +994,12 @@ fn canonical_index(s: &str) -> Option<usize> {
 }
 
 enum Utf16At<'a> {
-    /// 完整字符的借用切片。
+    /// A borrowed slice of one whole character.
     Char(&'a str),
-    /// 落在代理对中间：JS 返回孤立代理，Rust `str` 无法表达。
+    /// Falls inside a surrogate pair: JS returns a lone surrogate, which a Rust `str`
+    /// cannot express.
     Surrogate,
-    /// 越界。
+    /// Out of bounds.
     None,
 }
 

@@ -1,19 +1,22 @@
-//! 空值判别的编译期扫描（合并 / 区分两种空值模型）。
+//! Compile-time scanning of null comparisons (for the merged and distinct null models).
 //!
-//! 定型的 Rust 类型里 `Option<T>` 只有一个 `None`，而 JS 有 `undefined` 与 `null`
-//! 两个值。默认模型把它们**合并**，此时源码里出现的严格判别
-//! （`=== null`、`!== undefined`、`typeof x === "undefined"`、`=== void 0`）
-//! 就是"翻译会悄悄改语义"的信号，必须在编译期拦下来。
+//! A typed Rust type has a single `Option<T>` / `None`, while JS has two values,
+//! `undefined` and `null`. The default model **merges** them, and in that model any strict
+//! discrimination in the source (`=== null`, `!== undefined`,
+//! `typeof x === "undefined"`, `=== void 0`) is a signal that "the translation would
+//! silently change semantics", so it has to be caught at compile time.
 //!
-//! 本模块用 crate 内的词法器扫描源码（不会把字符串字面量里的 `=== null` 误判），
-//! 给出带字节偏移的判别清单；是否阻断由调用方按配置决定：
+//! This module scans with the crate's own lexer (so a `=== null` inside a string literal is
+//! not misdetected) and reports comparisons with byte offsets; whether to block is the
+//! caller's configuration decision.
 //!
-//! 已知边界：`${...}` 模板片段里的比较看不到（词法器把模板整体当一个记号）；
-//! 真实谓词里没有这种写法，js2rust 若遇到请先在上游把模板常量折叠掉。
+//! Known limitation: comparisons inside `${...}` template fragments are invisible (the lexer
+//! treats a template as a single token); real predicates never take this shape, and js2rust
+//! should constant-fold templates upstream if it ever meets one.
 //!
 //! ```text
-//! scan(src)  ->  Vec<NullCompare>          // 纯事实，位置 + 形态
-//! check(src, NullMode::Merge) -> Vec<Diagnostic>   // 合并模式下严格判别即 E_NULL_STRICT
+//! scan(src)  ->  Vec<NullCompare>          // plain facts: position + form
+//! check(src, NullMode::Merge) -> Vec<Diagnostic>   // in merged mode a strict form is E_NULL_STRICT
 //! ```
 
 use std::collections::HashSet;
@@ -22,7 +25,7 @@ use crate::chain::{Code, Diagnostic};
 use crate::error::Error;
 use crate::lexer::{Lexer, Op, Seg, Tok};
 
-/// 空值判别的形态。
+/// The form of a null comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NullForm {
     /// `== null`
@@ -40,7 +43,7 @@ pub enum NullForm {
 }
 
 impl NullForm {
-    /// 是否"严格"判别（只在区分模型下才有意义）。
+    /// Whether this is a "strict" form (only meaningful in the distinct model).
     pub fn is_strict(self) -> bool {
         matches!(
             self,
@@ -51,7 +54,7 @@ impl NullForm {
         )
     }
 
-    /// 源码里对应的写法（诊断文案用）。
+    /// The corresponding source spelling, used in diagnostic messages.
     pub fn as_str(self) -> &'static str {
         match self {
             NullForm::LooseNull => "== null",
@@ -65,7 +68,7 @@ impl NullForm {
     }
 }
 
-/// 一次空值判别。
+/// A single null comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NullCompare {
     offset: usize,
@@ -73,31 +76,34 @@ pub struct NullCompare {
 }
 
 impl NullCompare {
-    /// 比较运算符在源码中的字节偏移。
+    /// Byte offset of the comparison operator in the source.
     pub fn offset(&self) -> usize {
         self.offset
     }
 
-    /// 判别形态。
+    /// The comparison form.
     pub fn form(&self) -> NullForm {
         self.form
     }
 }
 
-/// 空值模型。
+/// The null model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NullMode {
-    /// `undefined` 与 `null` 都折成 `None`（默认）
+    /// Both `undefined` and `null` collapse to `None` (the default)
     Merge,
-    /// 两者区分（`Option<Option<T>>` 或带哨兵的类型），严格判别合法
+    /// The two are kept apart (`Option<Option<T>>` or a sentinel-carrying type), so strict
+    /// forms are legal
     Distinct,
 }
 
-/// 扫描源码里所有的空值判别。
+/// Scans every null comparison in the source.
 ///
-/// 输入应当是**谓词表达式**（契约内语法）。正则不在契约内：词法器会把它拆成
-/// `/` 除法记号，可能产生误报；调用方应在传入前筛掉非契约源码。模板插值里的
-/// 比较也看不到（词法器把模板整体当一个记号）。
+/// The input should be a **predicate expression** (in-contract syntax). Regexes are out of
+/// contract: the lexer splits them into `/` division tokens, which can produce false
+/// positives, so the caller should filter out out-of-contract sources first. Comparisons
+/// inside template interpolations are invisible as well (the lexer treats a template as a
+/// single token).
 pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
     let tokens = Lexer::new(src).tokenize()?;
     let mut out: Vec<NullCompare> = Vec::new();
@@ -304,10 +310,12 @@ pub fn scan(src: &str) -> Result<Vec<NullCompare>, Error> {
     Ok(out)
 }
 
-/// 按空值模型检查：合并模式下，严格判别一律报 [`Code::NullStrict`]。
+/// Checks against a null model: in merged mode every strict form reports
+/// [`Code::NullStrict`].
 ///
-/// 区分模式下本函数不产生诊断——此时哪些路径真能区分由调用方按
-/// `strict_paths` 配置逐条校验（库不替业务决定）。
+/// In distinct mode this function produces no diagnostics; which paths can really keep the
+/// two apart is then validated item by item by the caller's `strict_paths` configuration
+/// (the library does not make business decisions).
 pub fn check(src: &str, mode: NullMode) -> Result<Vec<Diagnostic>, Error> {
     let compares = scan(src)?;
     let mut out = Vec::new();
@@ -344,7 +352,8 @@ fn record(out: &mut Vec<NullCompare>, seen: &mut HashSet<usize>, offset: usize, 
     }
 }
 
-/// 跳过 `void` 操作数外任意层括号：`void(0)` / `void (((0)))` 等价。
+/// Skips any number of parentheses around the `void` operand: `void(0)` and
+/// `void (((0)))` are equivalent.
 fn skip_parens(tokens: &[crate::lexer::Token<'_>], mut j: usize) -> usize {
     while matches!(tokens.get(j).map(|t| &t.tok), Some(Tok::LParen)) {
         j += 1;
@@ -352,10 +361,11 @@ fn skip_parens(tokens: &[crate::lexer::Token<'_>], mut j: usize) -> usize {
     j
 }
 
-/// `tokens[j]` 是否是紧邻前一条比较运算符的右操作数。
+/// Whether `tokens[j]` is the right operand of the immediately preceding comparison.
 ///
-/// 比较链 `a === null === b` 中，第二个 `===` 的左操作数 `null` 正是上一条比较的右值，
-/// 此时整条链的值已经是布尔，第二个比较不构成空值判别。
+/// In the chain `a === null === b` the left operand of the second `===`, `null`, is exactly
+/// the right-hand value of the previous comparison; the chain is already boolean there, so
+/// the second comparison is not a null discrimination.
 fn is_comparison_rhs(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
     // `a === (null) === b`：第二个比较符左侧是闭合括号，先跳到匹配的左括号，
     // 看它前面是否就是比较符——是则第二个比较是布尔比较，不构成空值判别。
@@ -386,8 +396,9 @@ fn is_comparison_rhs(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
     )
 }
 
-/// `tokens[j]` 处的 `null`/`undefined` 是否紧邻某个比较符的右操作数
-/// （允许隔着左括号：`a === (null)` 里的 `null` 由比较符分支负责记录）。
+/// Whether the `null`/`undefined` at `tokens[j]` is the right operand of some comparison
+/// (left parentheses may intervene: the `null` in `a === (null)` is recorded by the
+/// comparison branch).
 fn is_compare_operand(tokens: &[crate::lexer::Token<'_>], mut j: usize) -> bool {
     while j > 0 && matches!(tokens.get(j - 1).map(|t| &t.tok), Some(Tok::LParen)) {
         j -= 1;
@@ -399,7 +410,8 @@ fn is_compare_operand(tokens: &[crate::lexer::Token<'_>], mut j: usize) -> bool 
         )
 }
 
-/// 比较符左侧是否以 `typeof` 开头（其结果恒为字符串，与 null/undefined 比较不判别）。
+/// Whether the left side of the comparison starts with `typeof` (its result is always a
+/// string, so comparing it with null/undefined is not a null discrimination).
 fn lhs_is_typeof(tokens: &[crate::lexer::Token<'_>], i: usize) -> bool {
     let mut j = i;
     let mut depth = 0i32;
@@ -428,7 +440,8 @@ fn lhs_is_typeof(tokens: &[crate::lexer::Token<'_>], i: usize) -> bool {
     false
 }
 
-/// `void` 后面是否有操作数。`void <任意表达式>` 恒为 undefined，不限于 `void 0`。
+/// Whether `void` is followed by an operand. `void <any expression>` is always undefined,
+/// not only `void 0`.
 fn is_void_operand(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
     !matches!(
         tokens.get(j).map(|t| &t.tok),
@@ -452,8 +465,8 @@ fn is_void_operand(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
     )
 }
 
-/// RHS 是否是 `"undefined"` 的等价形态：字符串字面量、单字面片段模板、
-/// 或括号包裹的上述形态。
+/// Whether the right-hand side is equivalent to `"undefined"`: a string literal, a template
+/// with a single literal fragment, or either of those wrapped in parentheses.
 fn is_undefined_rhs(tokens: &[crate::lexer::Token<'_>], j: usize) -> bool {
     let r = skip_parens(tokens, j);
     let matched = match tokens.get(r).map(|t| &t.tok) {

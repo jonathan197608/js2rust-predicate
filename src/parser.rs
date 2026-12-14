@@ -1,26 +1,29 @@
-//! Pratt 解析器：把记号序列变成语法树，同时执行语法契约。
+//! The Pratt parser: turns the token stream into a syntax tree while enforcing the syntax
+//! contract.
 //!
-//! 契约外的语法在这里就回 `Unsupported`（带偏移），不会留到求值期才发现。
+//! Out-of-contract syntax answers `Unsupported` (with an offset) right here, instead of
+//! surfacing only at evaluation time.
 
 use crate::ast::{BinOp, Binding, Expr, Global, Method, Program, Stmt};
 use crate::error::{Error, ErrorKind};
 use crate::lexer::{Lexer, Op, Seg, Tok, Token};
 
-/// 节点数上限，防止恶意表达式把编译期拖死。
+/// Node-count limit, so a hostile expression cannot stall compilation.
 const MAX_NODES: usize = 1024;
-/// 嵌套深度上限。
+/// Nesting-depth limit.
 const MAX_DEPTH: u32 = 32;
-/// 槽位上限（`const` 绑定 + `.some` 回调参数）。
+/// Slot limit (`const` bindings plus `.some` callback parameters).
 const MAX_SLOTS: u16 = 16;
-/// 单条访问链的段数上限。
+/// Limit on the number of segments in a single access chain.
 ///
-/// `postfix()` 用循环解析 `.a` / `[i]` / `?.a` 链，因此 `MAX_DEPTH` 管不到它；
-/// 但 `compile::build` 对左倾的 `Member`/`Index` 树是递归的。不给链长设上限，
-/// 1000 段链会在 2 MiB 栈的工作线程上直接栈溢出（abort，无法被 `catch_unwind`
-/// 捕获）。真实谓词的最长链远小于 64，超出即显式返回 `Limit`。
+/// `postfix()` parses `.a` / `[i]` / `?.a` chains in a loop, so `MAX_DEPTH` does not cover
+/// them; yet `compile::build` recurses over a left-leaning `Member`/`Index` tree. Without a
+/// cap, a 1000-segment chain overflows the stack of a 2 MiB worker thread (abort, which
+/// `catch_unwind` cannot intercept). Real predicates never approach 64 segments, and going
+/// beyond returns `Limit` explicitly.
 const MAX_CHAIN_SEGS: usize = 64;
 
-/// 解析入口。
+/// The parse entry point.
 pub(crate) fn parse(src: &str) -> Result<Program, Error> {
     Parser::new(src)?.program()
 }
@@ -28,13 +31,16 @@ pub(crate) fn parse(src: &str) -> Result<Program, Error> {
 struct Parser<'a> {
     toks: Vec<Token<'a>>,
     pos: usize,
-    /// 作用域栈：名字 → 槽位。查找从尾部开始，后进作用域遮蔽外层同名绑定。
+    /// Scope stack: name → slot. Lookup starts at the tail, so later scopes shadow outer
+    /// bindings of the same name.
     locals: Vec<(String, u16)>,
-    /// `var` 绑定名 → 槽位。`var` 重复声明复用同一槽位（函数级作用域）。
+    /// `var` name → slot. A repeated `var` declaration reuses the same slot (function
+    /// scope).
     var_slots: Vec<(String, u16)>,
-    /// `const` 占用的槽位：赋值语句打中它就是语法错误（`const` 不可写）。
+    /// Slots held by `const`: an assignment statement hitting one of them is a syntax error
+    /// (`const` is not writable).
     const_slots: Vec<u16>,
-    /// 已分配过的槽位总数（单调递增），即 `Program::slots`。
+    /// Total slots allocated so far (monotonic), which becomes `Program::slots`.
     next_slot: u16,
     nodes: usize,
     depth: u32,
@@ -65,7 +71,7 @@ impl<'a> Parser<'a> {
         self.toks.get(self.pos + n).map(|t| &t.tok)
     }
 
-    /// 当前记号之前是否跨过物理换行（ASI 的判据）。
+    /// Whether a physical newline was crossed before the current token (the ASI criterion).
     fn newline_before(&self) -> bool {
         self.toks.get(self.pos).is_some_and(|t| t.newline_before)
     }
@@ -115,7 +121,8 @@ impl<'a> Parser<'a> {
         Ok(slot)
     }
 
-    /// 按名字找槽位：从作用域栈尾部向前，内层绑定遮蔽外层同名绑定。
+    /// Finds a slot by name, walking the scope stack backwards so inner bindings shadow
+    /// outer ones.
     fn lookup(&self, name: &str) -> Option<u16> {
         self.locals
             .iter()
@@ -156,13 +163,14 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// 下一个记号是不是「已声明名字 + `=`」的赋值语句开头。
+    /// Whether the next tokens start an assignment statement (a declared name followed by
+    /// `=`).
     fn starts_assignment(&self) -> bool {
         matches!(self.peek(), Tok::Ident(name) if self.lookup(name).is_some())
             && matches!(self.peek_at(1), Some(Tok::Op(Op::Assign)))
     }
 
-    /// `x = expr`；分号或 ASI 结束。
+    /// `x = expr`, ended by a semicolon or ASI.
     fn assign_stmt(&mut self) -> Result<Stmt, Error> {
         let name = match self.peek() {
             Tok::Ident(n) => n.to_string(),
@@ -184,7 +192,7 @@ impl<'a> Parser<'a> {
         Ok(Stmt::Assign { slot, value })
     }
 
-    /// `if (cond) <branch> [else <branch>]`。
+    /// `if (cond) <branch> [else <branch>]`.
     fn if_stmt(&mut self) -> Result<Stmt, Error> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
@@ -221,7 +229,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// 分支体：`{ … }` 或单条语句（含 `else if` 链）。
+    /// A branch body: `{ … }` or a single statement (including `else if` chains).
     fn branch(&mut self) -> Result<Vec<Stmt>, Error> {
         if matches!(self.peek(), Tok::LBrace) {
             self.bump();
@@ -239,10 +247,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// 分支内允许的语句：赋值与嵌套 `if`。
+    /// The statements a branch may contain: assignments and nested `if`.
     ///
-    /// 声明在分支里拒绝：槽位是编译期一次性分配的，`var` 的变量提升 + 块级
-    /// `let` 遮蔽在扁平槽位模型里无法等义表达；宁可显式报错也不静默改语义。
+    /// Declarations are rejected inside a branch: slots are allocated once at compile time,
+    /// and `var` hoisting plus block-scoped `let` shadowing cannot be expressed equivalently
+    /// in a flat slot model. An explicit error beats silently changing semantics.
     fn branch_stmt(&mut self) -> Result<Stmt, Error> {
         match self.peek() {
             Tok::Ident("const") | Tok::Ident("let") | Tok::Ident("var") => {
@@ -254,7 +263,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// 语句结尾：分号、`}` 之前或 ASI 换行都算结束。
+    /// Statement end: a semicolon, the following `}`, or an ASI newline all end it.
     fn end_stmt(&mut self) -> Result<(), Error> {
         if matches!(self.peek(), Tok::Semi) {
             self.bump();
@@ -750,7 +759,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `Date.now()`。其它 `Date.*` 与 `Date['now']` 都是契约外。
+    /// `Date.now()`. Any other `Date.*` member or `Date['now']` is out of contract.
     fn date_builtin(&mut self) -> Result<Expr, Error> {
         self.bump();
         if !matches!(self.peek(), Tok::Dot) {
@@ -775,7 +784,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `Math.floor(x)`。其它 `Math.*` 不在契约内（`ceil`/`round` 由调用方预算成参数）。
+    /// `Math.floor(x)`. Other `Math.*` members are out of contract (`ceil`/`round` are
+    /// expected to be precomputed by the caller).
     fn math_builtin(&mut self) -> Result<Expr, Error> {
         self.bump();
         if !matches!(self.peek(), Tok::Dot) {
@@ -795,14 +805,16 @@ impl<'a> Parser<'a> {
         Ok(Expr::MathFloor(Box::new(first)))
     }
 
-    /// `Math.floor` 的参数表：零参 → undefined → NaN，多余参数忽略（JS 语义）。
+    /// The argument list of `Math.floor`: no argument → undefined → NaN, extra arguments
+    /// are ignored (JS semantics).
     fn floor_args(&mut self) -> Result<Expr, Error> {
         let args = self.global_call_args()?;
         Ok(args.into_iter().next().unwrap_or(Expr::Undefined))
     }
 
-    /// 全局调用的参数表：支持零参、逗号分隔、尾逗号（JS 调用允许 `f(1,)`）。
-    /// 每个参数独立计节点预算，保证超深表达式在解析期返回 `Limit`。
+    /// The argument list of a global call: no arguments, comma separation and a trailing
+    /// comma are supported (JS allows `f(1,)`). Each argument is charged to the node budget
+    /// separately, so an over-deep expression returns `Limit` during parsing.
     fn global_call_args(&mut self) -> Result<Vec<Expr>, Error> {
         if !matches!(self.peek(), Tok::LParen) {
             return Err(self.syntax("调用缺少 `(`"));
@@ -829,7 +841,8 @@ impl<'a> Parser<'a> {
         Ok(args)
     }
 
-    /// `new Date(...)`：0 参取当前时刻、1 参按契约解析，其余形态契约外。
+    /// `new Date(...)`: no argument takes the current instant, one argument is parsed per
+    /// the contract, and anything else is out of contract.
     fn new_expr(&mut self) -> Result<Expr, Error> {
         self.bump();
         match self.peek() {
@@ -904,7 +917,8 @@ impl<'a> Parser<'a> {
         Ok(Expr::Template(parts))
     }
 
-    /// 把模板插值里的源码当独立表达式解析，偏移换算回原文。
+    /// Parses template-interpolation source as a standalone expression and maps offsets
+    /// back to the original text.
     fn sub_expr(&mut self, src: &'a str, offset: usize) -> Result<Expr, Error> {
         let mut sub = Parser::new(src).map_err(|e| e.shift(offset))?;
         sub.locals = self.locals.clone();
@@ -926,10 +940,11 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// 未被括号包裹的 `&&`/`||`/`??` 节点。
+/// An `&&`/`||`/`??` node that is not wrapped in parentheses.
 ///
-/// JS 的混用限制只针对**同一层**：`(a && b) ?? c` 合法，`a && b ?? c` 非法。
-/// `Expr::Group` 是显式节点，正好用来区分这两种写法。
+/// The JS mixing restriction applies only at the **same level**: `(a && b) ?? c` is legal
+/// while `a && b ?? c` is not. `Expr::Group` is an explicit node, which is exactly what
+/// distinguishes the two spellings.
 fn bare_logical(e: &Expr) -> Option<BinOp> {
     match e {
         Expr::Binary {
@@ -940,10 +955,10 @@ fn bare_logical(e: &Expr) -> Option<BinOp> {
     }
 }
 
-/// JS 保留字与字面量不能作绑定名/形参名。
+/// JS reserved words and literals cannot be used as binding or parameter names.
 ///
-/// `undefined` 不是关键字（它是全局属性），JS 允许 `some(undefined => ...)`
-/// 和 `const undefined = 1`；这里不能误拒。
+/// `undefined` is not a keyword (it is a global property): JS allows
+/// `some(undefined => ...)` and `const undefined = 1`, so it must not be rejected here.
 fn is_reserved_word(name: &str) -> bool {
     matches!(
         name,

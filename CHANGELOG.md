@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.21] - 2026-12-14
+
+### Changed（文档面向 docs.rs 英文化）
+
+- **源码文档注释全部改为英文**：`src/*.rs` 里的 `//!` / `///` 共 594 行中文注释逐条翻译
+  （chain 173、compile 64、eval 48、value 39、ast 39、semantics 37、parser 37、nulls 36、
+  date 36、lexer 28、set 27、lib 16、error 14）。docs.rs 渲染的就是这些注释，改完
+  文档站不再中英混排。术语、错误码、代码示例保持原样，只翻译说明文字。
+- **中文原文转为项目文档**：新增 `docs/zh-CN/`，每个 `src/*.rs` 一页，按源码顺序收录
+  翻译前的全部中文 doc 注释（模块说明 + 逐条符号说明）；`docs/zh-CN/README.md` 为索引。
+  该目录**不进发布包**（`Cargo.toml` 的 `include` 白名单不含 `docs/`），只在仓库里供
+  中文阅读与检索。
+- `README.md` 英文段与中文段各加一句指引：docs.rs 为英文，中文原文见 `docs/zh-CN/`。
+
 ## [0.1.20] - 2026-12-14
 
 ### Changed（文档双语，面向 crates.io 与 GitHub）

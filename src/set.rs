@@ -1,24 +1,27 @@
-//! 字面量数组的常量容器。
+//! A constant container for literal arrays.
 //!
-//! 按规模分两档（`HASH_THRESHOLD`）：
+//! It has two tiers by size (`HASH_THRESHOLD`):
 //!
-//! - **≤ 31 个元素**：编译期排序 + 二分查找。比较次数 log₂N ≈ 2–5 次，
-//!   是内存连续、可内联的，优于任何哈希方案；
-//! - **≥ 32 个元素**：哈希表。这里用自实现的 FxHash 作 hasher，不用标准库默认的
-//!   SipHash——后者的固定开销（20–30 ns/次）在这个量级上比几次比较更贵。
+//! - **up to 31 elements**: sort at compile time and binary-search. That costs log₂N ≈ 2–5
+//!   comparisons, is contiguous in memory and inlineable, and beats any hashing scheme;
+//! - **32 elements or more**: a hash table. The hasher is a local FxHash instead of the
+//!   default SipHash, whose fixed overhead (20–30 ns per call) is more expensive at this
+//!   size than a few comparisons.
 //!
-//! 元素类型决定比较方式：字符串按字节序、整数按 `i64`、非整数浮点按 `f64::total_cmp`。
-//! 浮点数组不做哈希（`f64` 的位模式相等与数值相等不一致，且真实谓词里没有这种形态）。
+//! The element type picks the comparison: strings by byte order, integers as `i64`,
+//! non-integral floats by `f64::total_cmp`. Float arrays are never hashed (bitwise equality
+//! of `f64` disagrees with numeric equality, and real predicates never take this shape).
 
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
 
-/// 超过这个规模改用哈希表。
+/// Beyond this size a hash table is used instead.
 pub(crate) const HASH_THRESHOLD: usize = 32;
 
 const FNV_SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
 
-/// FxHash 风格 Hasher：一卷一乘，短字符串上比 SipHash 快一个量级。
+/// An FxHash-style hasher: one rotate and one multiply, an order of magnitude faster than
+/// SipHash on short strings.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FxHasher {
     hash: u64,
@@ -68,34 +71,34 @@ impl Hasher for FxHasher {
 
 type FxBuild = BuildHasherDefault<FxHasher>;
 
-/// 编译期建好的常量集合。
+/// A constant set built at compile time.
 #[derive(Debug)]
 pub(crate) enum ConstSet {
-    /// 字符串，排序后二分
+    /// Strings, sorted for binary search
     StrSorted(Box<[Box<str>]>),
-    /// 字符串，哈希
+    /// Strings, hashed
     StrHash(HashSet<Box<str>, FxBuild>),
-    /// 整数，排序后二分
+    /// Integers, sorted for binary search
     IntSorted(Box<[i64]>),
-    /// 整数，哈希
+    /// Integers, hashed
     IntHash(HashSet<i64, FxBuild>),
-    /// 非整数浮点，排序后二分（不做哈希）
+    /// Non-integral floats, sorted for binary search (never hashed)
     NumSorted(Box<[f64]>),
 }
 
-/// 待查值。只有这三种能与常量集合里的元素相等。
+/// The probed value. Only these three shapes can equal an element of the constant set.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Probe<'a> {
-    /// 字符串
+    /// A string
     Str(&'a str),
-    /// 数字
+    /// A number
     Num(f64),
-    /// 其余类型（对象、数组、布尔、null…）一律不命中
+    /// Anything else (objects, arrays, booleans, null, …) never matches
     Other,
 }
 
 impl ConstSet {
-    /// 由字符串造集合，元素顺序无关。
+    /// Builds a set from strings; element order does not matter.
     pub(crate) fn from_strs(mut items: Vec<Box<str>>) -> Self {
         items.sort_unstable();
         if items.len() >= HASH_THRESHOLD {
@@ -105,7 +108,7 @@ impl ConstSet {
         }
     }
 
-    /// 由整数造集合。
+    /// Builds a set from integers.
     pub(crate) fn from_ints(mut items: Vec<i64>) -> Self {
         items.sort_unstable();
         if items.len() >= HASH_THRESHOLD {
@@ -115,13 +118,14 @@ impl ConstSet {
         }
     }
 
-    /// 由非整数浮点造集合。
+    /// Builds a set from non-integral floats.
     pub(crate) fn from_nums(mut items: Vec<f64>) -> Self {
         items.sort_unstable_by(f64::total_cmp);
         ConstSet::NumSorted(items.into_boxed_slice())
     }
 
-    /// 是否包含。语义等价于数组的 `.includes`：按严格相等（类型敏感）比较。
+    /// Whether the probe is contained. Semantically the array `.includes`: comparison is
+    /// strict equality, hence type-sensitive.
     pub(crate) fn contains(&self, probe: Probe<'_>) -> bool {
         match (self, probe) {
             (ConstSet::StrSorted(set), Probe::Str(s)) => {
@@ -145,10 +149,10 @@ impl ConstSet {
     }
 }
 
-/// `f64` → `i64`，仅当它是该范围内的整数值。
+/// `f64` to `i64`, only when the value is an integer within that range.
 ///
-/// 整数集合走 `i64` 比较而不是 `f64` 比较，避免大整数上 `f64` 精度丢失
-/// （编号类字段经常是十位以上的数字，`f64` 存不下精确值）。
+/// Integer sets compare as `i64` rather than `f64` to avoid precision loss on large integers
+/// (identifier-like fields are often ten or more digits, which `f64` cannot hold exactly).
 fn int_of(n: f64) -> Option<i64> {
     if n.is_finite() && n.fract() == 0.0 && n >= -2f64.powi(63) && n < 2f64.powi(63) {
         Some(n as i64)

@@ -1,37 +1,40 @@
-//! 值模型：外部数据游标（[`Data`]）与求值期内部值（`Val`）。
+//! The value model: the external data cursor ([`Data`]) and the internal value used
+//! during evaluation (`Val`).
 
-/// 值的种类。
+/// The kind of a value.
 ///
-/// 真实数据里没有 `Undefined`——键缺失由 [`Data::get`] 返回 `None` 表达，
-/// 求值器内部再把它映射成 `Val::Undefined`。
+/// Real data never contains `Undefined`: a missing key is expressed by [`Data::get`]
+/// returning `None`, which the evaluator maps to `Val::Undefined` internally.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// JSON `null`。
+    /// JSON `null`.
     Null,
-    /// 布尔。
+    /// Boolean.
     Bool,
-    /// 数字。整数与浮点统一按 `f64` 处理（JS 语义）。
+    /// Number. Integers and floats are both handled as `f64` (JS semantics).
     Number,
-    /// 字符串。
+    /// String.
     String,
-    /// 数组。
+    /// Array.
     Array,
-    /// 对象。
+    /// Object.
     Object,
 }
 
-/// 只读数据游标。
+/// A read-only data cursor.
 ///
-/// 游标必须是 `Copy` 的（通常只包一层引用）。求值器会在整条表达式的求值过程中
-/// 反复复制游标，不持有任何所有权，也不做内存分配。
+/// The cursor must be `Copy` (usually it only wraps a reference). The evaluator copies it
+/// repeatedly while evaluating an expression, never takes ownership and never allocates.
 ///
-/// 生命周期 `'a` 表示底层数据的生命周期，用于让 [`Data::as_str`] 直接借用原始
-/// 字符串而不复制，这是"零分配求值"的前提。
+/// The lifetime `'a` describes the underlying data and lets [`Data::as_str`] borrow the
+/// original string instead of copying it, which is the precondition for allocation-free
+/// evaluation.
 ///
-/// 实现方必须保证 [`Data::kind`] 与对应的 `as_*` 一致；不一致时求值器会静默
-/// 使用兜底值（`false` / `NaN` / `""`），不会替适配器纠错。
+/// Implementations must keep [`Data::kind`] consistent with the matching `as_*` methods; on
+/// a mismatch the evaluator silently uses a fallback value (`false` / `NaN` / `""`) instead
+/// of correcting the adapter.
 ///
-/// # 例
+/// # Example
 ///
 /// ```ignore
 /// #[derive(Clone, Copy)]
@@ -49,58 +52,65 @@ pub enum Kind {
 // `len` 只用于 `.length`，这里没有"空"的单一语义，不提供 is_empty
 #[allow(clippy::len_without_is_empty)]
 pub trait Data<'a>: Copy {
-    /// 当前节点种类。
+    /// The kind of the current node.
     fn kind(&self) -> Kind;
 
-    /// 按对象键取值。键不存在返回 `None`，对应 JS 的 `undefined`。
+    /// Looks up an object key. Returns `None` when the key is absent, which corresponds to
+    /// JS `undefined`.
     fn get(&self, key: &str) -> Option<Self>;
 
-    /// 按数组下标取值。越界返回 `None`。
+    /// Looks up an array index. Returns `None` when out of bounds.
     fn at(&self, index: usize) -> Option<Self>;
 
-    /// 数组元素个数；字符串返回 UTF-16 码元长度；其余返回 0。
+    /// Number of array elements; the UTF-16 code-unit length for a string; `0` otherwise.
     fn len(&self) -> usize;
 
-    /// 字符串值。
+    /// The string value.
     fn as_str(&self) -> Option<&'a str>;
 
-    /// 数字值。实现方需同时覆盖整数与浮点。
+    /// The numeric value. Implementations must cover both integers and floats.
     fn as_f64(&self) -> Option<f64>;
 
-    /// 布尔值。
+    /// The boolean value.
     fn as_bool(&self) -> Option<bool>;
 }
 
-/// 求值期的值：数据借用、字面量、或中间结果。
+/// A value during evaluation: a data borrow, a literal, or an intermediate result.
 #[derive(Clone, Copy)]
 pub(crate) enum Val<'a, D: Data<'a>> {
-    /// `undefined`（键缺失）
+    /// `undefined` (missing key)
     Undefined,
     /// `null`
     Null,
-    /// 布尔
+    /// Boolean
     Bool(bool),
-    /// 数字
+    /// Number
     Num(f64),
-    /// 借用的字符串
+    /// A borrowed string
     Str(&'a str),
-    /// 数组游标
+    /// An array cursor
     Arr(D),
-    /// 对象游标
+    /// An object cursor
     Obj(D),
-    /// Date 对象：只保留 epoch 毫秒（整数），但保留"引用类型"的语义。
+    /// A Date object: keeps epoch milliseconds (as an integer) but retains "reference type"
+    /// semantics.
     ///
-    /// 不能直接降成 `Num`：Date 在 JS 里是对象，真值恒真，`===` 比引用，
-    /// `==`/字符串化走 Date 的 `ToPrimitive`；降成数字会静默改写这些上下文。
+    /// It cannot simply decay to `Num`: in JS a Date is an object, always truthy, `===`
+    /// compares references and `==`/stringification go through the Date `ToPrimitive`;
+    /// decaying to a number would silently rewrite those contexts.
     Date(f64),
-    /// 空对象（`params` 缺省时的占位：生产端是 `JSON.parse("{}")`）
+    /// An empty object (the placeholder for absent `params`, where production would use
+    /// `JSON.parse("{}")`).
     ///
-    /// 没有对应的数据游标，所有属性读取都得到 `undefined`，与空对象一致。
+    /// It has no backing data cursor: every property read yields `undefined`, exactly like an
+    /// empty object.
     EmptyObj,
-    /// 可选链已在某段短路：语义等于 `undefined`，但后续链式节点必须原样透传，
-    /// 不能按"空基座解引用"报错（`item?.a.length` 在 `item` 为 null 时整链为 undefined）。
+    /// Optional chaining short-circuited at some segment: semantically `undefined`, but later
+    /// chain nodes must pass it through untouched instead of reporting "dereference of an
+    /// empty base" (`item?.a.length` is entirely undefined when `item` is null).
     ///
-    /// 只在链式节点之间流动，进入比较/真值判断前由 `eval::norm` 归一成 `Undefined`。
+    /// It only flows between chain nodes; `eval::norm` normalizes it to `Undefined` before
+    /// any comparison or truthiness test.
     ShortCircuit,
 }
 

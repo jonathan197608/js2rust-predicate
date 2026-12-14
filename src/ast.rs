@@ -1,27 +1,29 @@
-//! 语法树。只在编译期存在，求值不触碰它。
+//! The syntax tree. It exists only during compilation; evaluation never touches it.
 
-/// 编译产物：若干语句（绑定 / 赋值 / 条件）+ 末条表达式。
+/// The compilation output: statements (bindings / assignments / conditions) plus a final
+/// expression.
 pub(crate) struct Program {
-    /// 语句列表，按顺序执行。
+    /// Statements, executed in order.
     pub steps: Vec<Stmt>,
-    /// 末条表达式即谓词结果。
+    /// The final expression is the predicate result.
     pub result: Expr,
-    /// 槽位总数（绑定 + `.some` 回调参数）。
+    /// Total slot count (bindings plus `.some` callback parameters).
     pub slots: u16,
 }
 
-/// 一条语句。
+/// A single statement.
 ///
-/// 语法面刻意只有三种：声明、对已声明变量的赋值、`if`。`while` / `for` / `return`
-/// 仍在解析期回 `Unsupported`——谓词必须是可终止的纯表达式，环与提前返回无法
-/// 保证单行求值的预算。
+/// The surface is deliberately limited to three forms: declarations, assignment to an
+/// already declared variable, and `if`. `while` / `for` / `return` still answer
+/// `Unsupported` during parsing — a predicate must be a terminating pure expression, and
+/// loops or early returns cannot guarantee the per-row evaluation budget.
 #[derive(Debug)]
 pub(crate) enum Stmt {
-    /// `const` / `let` / `var` 声明
+    /// A `const` / `let` / `var` declaration
     Bind(Binding),
-    /// 对已声明的 `var` / `let` 重新赋值（`const` 在解析期就拒绝）
+    /// Reassignment of a declared `var` / `let` (`const` is rejected during parsing)
     Assign { slot: u16, value: Expr },
-    /// `if (cond) { … } else { … }`；`else` 缺省时 `otherwise` 为空。
+    /// `if (cond) { … } else { … }`; `otherwise` is empty when `else` is absent.
     If {
         cond: Expr,
         then: Vec<Stmt>,
@@ -29,23 +31,24 @@ pub(crate) enum Stmt {
     },
 }
 
-/// 一条 `const/let/var` 绑定。
+/// A single `const`/`let`/`var` binding.
 #[derive(Debug)]
 pub(crate) struct Binding {
-    /// 目标槽位
+    /// Target slot
     pub slot: u16,
-    /// 取值表达式
+    /// The value expression
     pub value: Expr,
 }
 
-/// 二元运算符。
+/// Binary operators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BinOp {
     And,
     Or,
-    /// `??`：左值为 null/undefined 时取右值，其余情况原样返回左值
+    /// `??`: takes the right operand when the left one is null/undefined, otherwise
+    /// returns the left operand unchanged
     Nullish,
-    /// `-`：只在数值域成立（日期算术靠它）
+    /// `-`: defined in the numeric domain only (date arithmetic relies on it)
     Sub,
     /// `*`
     Mul,
@@ -61,43 +64,43 @@ pub(crate) enum BinOp {
     Ge,
 }
 
-/// 白名单方法调用。
+/// Whitelisted method calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Method {
     Includes,
     Some,
     IndexOf,
-    /// `.startsWith(x)`：纯前缀比较，只支持一个参数
+    /// `.startsWith(x)`: a plain prefix comparison, one argument only
     StartsWith,
-    /// `.endsWith(x)`：纯后缀比较，只支持一个参数
+    /// `.endsWith(x)`: a plain suffix comparison, one argument only
     EndsWith,
-    /// `.getTime()`：日期表达式的恒等取数，无参数
+    /// `.getTime()`: identity extraction from a date expression, no arguments
     GetTime,
 }
 
-/// 白名单全局函数。
+/// Whitelisted global functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Global {
     ParseInt,
     IsArray,
 }
 
-/// 表达式。
+/// An expression.
 #[derive(Debug)]
 pub(crate) enum Expr {
     /// `undefined`
     Undefined,
     /// `null`
     Null,
-    /// 布尔字面量
+    /// Boolean literal
     Bool(bool),
-    /// 数字字面量
+    /// Numeric literal
     Num(f64),
-    /// 字符串字面量（编译期已解码转义）
+    /// String literal (escapes already decoded at compile time)
     Str(String),
-    /// 数组字面量
+    /// Array literal
     Array(Vec<Expr>),
-    /// 槽位引用
+    /// Slot reference
     Local(u16),
     /// `item`
     Item,
@@ -115,34 +118,36 @@ pub(crate) enum Expr {
         index: Box<Expr>,
         optional: bool,
     },
-    /// 白名单方法调用
+    /// A whitelisted method call
     Call {
         base: Box<Expr>,
         method: Method,
         optional: bool,
         args: Vec<Expr>,
     },
-    /// 白名单全局函数调用
+    /// A whitelisted global function call
     GlobalCall { global: Global, args: Vec<Expr> },
-    /// 括号包裹的子表达式。
+    /// A parenthesized sub-expression.
     ///
-    /// JS 的可选链短路只在**同一条连续链**内传播；括号会打断链：
-    /// `(item?.a).length` 在 `item` 为 null 时抛 TypeError，而 `item?.a.length` 短路。
-    /// 因此括号需要显式成节点，编译后在求值期归一短路哨兵。
+    /// JS optional-chain short-circuiting only propagates inside **one continuous chain**;
+    /// parentheses break that chain: `(item?.a).length` throws a TypeError when `item` is
+    /// null, while `item?.a.length` short-circuits. Parentheses therefore need an explicit
+    /// node, and the short-circuit sentinel is normalized at evaluation time.
     Group(Box<Expr>),
     /// `!x`
     Not(Box<Expr>),
-    /// 二元运算
+    /// Binary operation
     Binary {
         op: BinOp,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
-    /// 模板字面量：字符串片段与插值片段拼接
+    /// Template literal: string fragments concatenated with interpolations
     Template(Vec<Expr>),
-    /// `.some` 的回调参数与函数体
+    /// The callback parameter and body of `.some`
     Arrow { slot: u16, body: Box<Expr> },
-    /// `new Date()` / `new Date(x)`：字面量参数，`None` 取当前时刻
+    /// `new Date()` / `new Date(x)`: the argument is a literal, `None` means the current
+    /// instant
     DateNew(Option<Box<Expr>>),
     /// `Date.now()`
     DateNow,

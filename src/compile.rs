@@ -1,55 +1,59 @@
-//! 编译：语法树 → 节点树。
+//! Compilation: syntax tree to node tree.
 //!
-//! 编译期做的事：
+//! What happens at compile time:
 //!
-//! 1. **路径预绑定**：`item.profile.code` 折成 `[item, "profile", "code"]`，求值不再切字符串；
-//! 2. **字面量数组特化**：`["a","b"].includes(x)` → 编译期排序常量表（≤31 元素二分、≥32 哈希）；
-//! 3. **常量折叠**：`!true`、`true && x` 之类直接折掉；
-//! 4. **模板字面量**：仅当全部片段为常量时折叠为常量字符串；运行期片段按契约返回 `Unsupported`。
+//! 1. **Path pre-binding**: `item.profile.code` becomes `[item, "profile", "code"]`, so
+//!    evaluation never splits strings;
+//! 2. **Literal-array specialization**: `["a","b"].includes(x)` becomes a constant table
+//!    sorted at compile time (binary search up to 31 elements, hashing from 32);
+//! 3. **Constant folding**: `!true`, `true && x` and the like are folded away;
+//! 4. **Template literals**: folded into a constant string only when every fragment is
+//!    constant; runtime fragments answer `Unsupported` per the contract.
 //!
-//! 编译失败的表达式不会进 `Program`，因此求值路径可以假设结构合法。
+//! An expression that fails to compile never enters a `Program`, so the evaluation path may
+//! assume a well-formed structure.
 
 use crate::ast::{BinOp, Binding, Expr, Global, Method, Program as Ast, Stmt as AstStmt};
 use crate::error::{Error, ErrorKind};
 use crate::parser;
 use crate::set::ConstSet;
 
-/// 编译期常量。
+/// A compile-time constant.
 #[derive(Clone, Debug)]
 pub(crate) enum ConstVal {
     /// `undefined`
     Undefined,
     /// `null`
     Null,
-    /// 布尔
+    /// Boolean
     Bool(bool),
-    /// 数字
+    /// Number
     Num(f64),
-    /// 字符串
+    /// String
     Str(Box<str>),
 }
 
-/// 路径根。
+/// The root of a path.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PathBase {
     /// `item`
     Item,
     /// `params`
     Params,
-    /// 槽位
+    /// A slot
     Local(u16),
 }
 
-/// 路径上的一段。
+/// One segment of a path.
 #[derive(Clone, Debug)]
 pub(crate) struct PathSeg {
-    /// 属性名
+    /// The property name
     pub name: Box<str>,
-    /// 该段是否为 `?.`
+    /// Whether this segment came from `?.`
     pub optional: bool,
 }
 
-/// 算术运算符。
+/// Arithmetic operators.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ArithOp {
     /// `-`
@@ -60,7 +64,7 @@ pub(crate) enum ArithOp {
     Div,
 }
 
-/// 关系运算符。
+/// Relational operators.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RelOp {
     /// `<`
@@ -73,23 +77,23 @@ pub(crate) enum RelOp {
     Ge,
 }
 
-/// 节点树。求值只走这棵树，零分配。
+/// The node tree. Evaluation only walks this tree, without allocating.
 #[derive(Debug)]
 pub(crate) enum Node {
-    /// 常量
+    /// A constant
     Const(ConstVal),
     /// `item`
     Item,
     /// `params`
     Params,
-    /// 槽位
+    /// A slot
     Local(u16),
-    /// 预绑定路径
+    /// A pre-bound path
     Path {
         base: PathBase,
         segs: Box<[PathSeg]>,
     },
-    /// 动态基座上的成员访问
+    /// Member access on a dynamic base
     Member {
         base: Box<Node>,
         name: Box<str>,
@@ -97,7 +101,7 @@ pub(crate) enum Node {
     },
     /// `.length`
     Length { base: Box<Node>, optional: bool },
-    /// 下标访问
+    /// Subscript access
     Index {
         base: Box<Node>,
         index: Box<Node>,
@@ -110,7 +114,7 @@ pub(crate) enum Node {
         optional: bool,
         arg: Box<Node>,
     },
-    /// 字面量数组上的 `.includes`
+    /// `.includes` on a literal array
     ConstIncludes { set: ConstSet, hay: Box<Node> },
     /// `.some(x => expr)`
     Some {
@@ -119,14 +123,15 @@ pub(crate) enum Node {
         body: Box<Node>,
         optional: bool,
     },
-    /// `parseInt(x[, radix])`；参数缺省时对齐 JS（`parseInt()` = NaN）
+    /// `parseInt(x[, radix])`; a missing argument follows JS (`parseInt()` = NaN)
     ParseInt {
         arg: Box<Node>,
         radix: Option<Box<Node>>,
     },
     /// `Array.isArray(x)`
     IsArray(Box<Node>),
-    /// 括号边界：求值期把内部的可选链短路哨兵归一成 `undefined`
+    /// Parenthesis boundary: evaluation normalizes the optional-chain short-circuit
+    /// sentinel inside to `undefined`
     Group(Box<Node>),
     /// `!x`
     Not(Box<Node>),
@@ -134,7 +139,8 @@ pub(crate) enum Node {
     And(Box<Node>, Box<Node>),
     /// `||`
     Or(Box<Node>, Box<Node>),
-    /// `??`：左值 null/undefined 时求右值，其余情况返回左值
+    /// `??`: evaluates the right operand when the left one is null/undefined, otherwise
+    /// returns the left one
     Nullish(Box<Node>, Box<Node>),
     /// `===`
     StrictEq(Box<Node>, Box<Node>),
@@ -144,28 +150,31 @@ pub(crate) enum Node {
     DateNew(Option<Box<Node>>),
     /// `Date.now()`
     DateNow,
-    /// `.getTime()`：求值期要求基座是真正的 Date 对象，`?.` 可短路
+    /// `.getTime()`: the base must be a real Date object at evaluation time; `?.` may
+    /// short-circuit it
     GetTime { base: Box<Node>, optional: bool },
     /// `Math.floor(x)`
     MathFloor(Box<Node>),
-    /// 算术：`-` `*` `/`（数值域）
+    /// Arithmetic: `-` `*` `/` in the numeric domain
     Arith {
         op: ArithOp,
         lhs: Box<Node>,
         rhs: Box<Node>,
     },
-    /// 关系比较
+    /// Relational comparison
     Rel {
         op: RelOp,
         lhs: Box<Node>,
         rhs: Box<Node>,
     },
-    /// 绑定语句
+    /// A binding statement
     Set { slot: u16, value: Box<Node> },
-    /// 条件语句：条件取 JS 真值，只执行命中的那一支。
+    /// A conditional statement: the condition uses JS truthiness and only the matching
+    /// branch runs.
     ///
-    /// 两支都是语句序列（赋值 / 嵌套 `if`），不含表达式求值结果——
-    /// 谓词结果始终是 `Program::result`，`if` 不产生值。
+    /// Both branches are statement sequences (assignments / nested `if`) and carry no
+    /// expression result — the predicate result is always `Program::result`, so `if` yields
+    /// no value.
     If {
         cond: Box<Node>,
         then: Box<[Node]>,
@@ -173,7 +182,7 @@ pub(crate) enum Node {
     },
 }
 
-/// 编译产物。
+/// The compilation output.
 #[derive(Debug)]
 pub struct Program {
     pub(crate) steps: Box<[Node]>,
@@ -181,7 +190,7 @@ pub struct Program {
     pub(crate) slots: u16,
 }
 
-/// 编译入口。
+/// The compilation entry point.
 pub fn compile(src: &str) -> Result<Program, Error> {
     let ast = parser::parse(src)?;
     compile_ast(&ast)
@@ -202,12 +211,13 @@ fn compile_ast(ast: &Ast) -> Result<Program, Error> {
     })
 }
 
-/// 哪些槽位可能装的是 Date。
+/// Which slots may hold a Date.
 ///
-/// 槽位是扁平且可复用的，赋值还可能发生在任意分支里，所以这里做一次保守的不动点：
-/// 只要某个槽位在**任何一条**语句里被赋过 Date（或别名指向已知 Date 槽位），就标记它。
-/// 标记只用于拒绝 `===`/`!==`，不会影响其它运算——多标一个槽位最多让一条本就可疑的
-/// 写法在编译期报错，不会放过真正的差异。
+/// Slots are flat and reused, and assignments may happen inside any branch, so this runs a
+/// conservative fixed point: a slot is marked when **any** statement assigns a Date to it
+/// (or an alias points at an already marked slot). The marks only drive the `===`/`!==`
+/// rejection and affect nothing else — over-marking at worst makes an already suspicious
+/// spelling fail at compile time, and never lets a real difference through.
 fn date_slots(stmts: &[AstStmt], slots: u16) -> Vec<bool> {
     let mut mark = vec![false; usize::from(slots)];
     loop {
@@ -244,9 +254,11 @@ fn mark_date_slots(stmts: &[AstStmt], mark: &mut [bool], changed: &mut bool) {
     }
 }
 
-/// 表达式的值是否可能为 Date：字面 `new Date(…)`、括号包裹、指向已标记槽位的别名，
-/// 以及逻辑运算的结果——JS 的 `&&`/`||`/`??` 返回**操作数本身**而不是布尔值，
-/// `var a = 1 && new Date(0)` 里 `a` 就是 Date；漏掉这条就会被 `a === b` 逃到求值期。
+/// Whether the value of an expression may be a Date: a literal `new Date(…)`, a
+/// parenthesized one, an alias to a marked slot, or the result of a logical operator — JS
+/// `&&`/`||`/`??` return **an operand itself**, not a boolean, so `a` is a Date in
+/// `var a = 1 && new Date(0)`; missing that case would let `a === b` escape to evaluation
+/// time.
 fn is_date_like(e: &Expr, mark: &[bool]) -> bool {
     match e {
         Expr::DateNew(_) => true,
@@ -268,7 +280,8 @@ fn is_date_like(e: &Expr, mark: &[bool]) -> bool {
     }
 }
 
-/// 语句里的表达式逐条做 Date 严格比较检查（含分支与条件）。
+/// Runs the Date strict-comparison check over every expression in the statements (branches
+/// and conditions included).
 fn reject_date_identity_stmts(stmts: &[AstStmt], mark: &[bool]) -> Result<(), Error> {
     for stmt in stmts {
         match stmt {
@@ -289,12 +302,14 @@ fn reject_date_identity_stmts(stmts: &[AstStmt], mark: &[bool]) -> Result<(), Er
     Ok(())
 }
 
-/// 表达式树里 `Date` 参与 `===`/`!==` 一律编译期拒绝。
+/// A `Date` taking part in `===`/`!==` anywhere in the expression tree is rejected at
+/// compile time.
 ///
-/// 与 `build` 里对字面 `new Date(…)` 的检查同源，这里补上"经槽位逃逸"的那条路：
-/// `var a = new Date(x); a === b` 在 AST 上看不到 `DateNew`，但值模型同样会把引用
-/// 比较降成时刻比较。拒绝发生在编译期，调用方在启动阶段就能发现，而不是等到某一行
-/// 求值时才报错。
+/// It shares its origin with the literal `new Date(…)` check in `build`, and covers the path
+/// that escapes through a slot: `var a = new Date(x); a === b` shows no `DateNew` in the AST,
+/// yet the value model would still degrade a reference comparison into an instant
+/// comparison. Rejecting at compile time lets the caller find out at startup rather than on
+/// the row that finally evaluates it.
 fn reject_date_identity(e: &Expr, mark: &[bool]) -> Result<(), Error> {
     // let 链自 1.88 稳定，MSRV 1.96 下合法（0.1.17 曾为兼容 1.85 拆成嵌套 if）。
     if let Expr::Binary { op, lhs, rhs } = e
@@ -353,7 +368,8 @@ fn reject_date_identity(e: &Expr, mark: &[bool]) -> Result<(), Error> {
     }
 }
 
-/// 语句序列 → 步骤序列。分支体递归编译，保持与源码同样的执行顺序。
+/// A statement sequence to a step sequence. Branch bodies compile recursively, preserving
+/// the execution order of the source.
 fn compile_stmts(stmts: &[AstStmt]) -> Result<Vec<Node>, Error> {
     let mut out = Vec::with_capacity(stmts.len());
     for stmt in stmts {
@@ -628,7 +644,8 @@ fn build(e: &Expr) -> Result<Node, Error> {
     })
 }
 
-/// 把成员链折成 `(根, 段列表)`；根不是 `item`/`params`/局部变量时返回 `None`。
+/// Folds a member chain into `(root, segment list)`; returns `None` when the root is not
+/// `item`/`params`/a local.
 fn path_of(e: &Expr) -> Option<(PathBase, Vec<PathSeg>)> {
     fn walk(e: &Expr, segs: &mut Vec<PathSeg>) -> Option<PathBase> {
         match e {
@@ -689,18 +706,19 @@ fn const_strict_eq(a: &ConstVal, b: &ConstVal) -> bool {
     }
 }
 
-/// JS 数字转字符串（`String(n)`）。
+/// JS number to string (`String(n)`).
 ///
-/// 复刻 ECMAScript 的两条边界：十进制指数 `>= 21` 或 `<= -7` 时用指数记法
-/// （`1e+21` / `1e-7`），其余用普通的定点记法；`-0` 输出 `"0"`。
+/// Replicates the two ECMAScript boundaries: exponential notation when the decimal exponent
+/// is `>= 21` or `<= -7` (`1e+21` / `1e-7`), fixed notation otherwise; `-0` prints `"0"`.
 ///
-/// 最短往返的十进制尾数直接取自 Rust 的 `{:e}`。
+/// The shortest round-trip decimal mantissa comes straight from Rust's `{:e}`.
 ///
-/// 已知极窄边界：当 f64 精确值恰好落在两个最短十进制表示的中点时
-/// （如 `771558860699787.3` 的真实值是 `.25`），ECMAScript 取偶数尾数（`.2`），
-/// Rust 取较大的（`.3`）。这类值在 20000 个随机 f64 中约 5 个，且只影响
-/// 数字的字符串展示；真实谓词通常不含模板常量数字比较，故不引入
-/// 高精度的等距判定（那会牺牲零依赖与热路径开销）。
+/// A known and extremely narrow edge: when the exact f64 value sits exactly between two
+/// shortest decimal representations (the true value of `771558860699787.3` is `.25`),
+/// ECMAScript picks the even mantissa (`.2`) while Rust picks the larger one (`.3`). About 5
+/// in 20000 random f64 values hit this, and it only affects how the number renders as a
+/// string; real predicates rarely compare template constants, so no high-precision
+/// tie-breaking is introduced (it would cost the zero-dependency and hot-path budget).
 pub(crate) fn format_num(n: f64) -> String {
     if n.is_nan() {
         return "NaN".to_string();
@@ -725,7 +743,8 @@ pub(crate) fn format_num(n: f64) -> String {
     plain_from_scientific(mant, exp)
 }
 
-/// 把 `1.5e3` 形态的尾数展开成定点记法（只在 `-6 <= exp <= 20` 时调用）。
+/// Expands a `1.5e3`-shaped mantissa into fixed notation (called only when
+/// `-6 <= exp <= 20`).
 fn plain_from_scientific(mant: &str, exp: i32) -> String {
     let (sign, rest) = match mant.strip_prefix('-') {
         Some(r) => ("-", r),
@@ -744,7 +763,8 @@ fn plain_from_scientific(mant: &str, exp: i32) -> String {
     format!("{sign}{body}")
 }
 
-/// 字面量数组 → 常量集合。元素必须同类型（全字符串或全数字）。
+/// A literal array to a constant set. Elements must share one type (all strings or all
+/// numbers).
 fn const_set(items: &[Expr]) -> Result<ConstSet, Error> {
     // `[].includes(x)` 恒为 false：给一个空集，`hay` 照常求值（JS 也会先求右侧）
     if items.is_empty() {

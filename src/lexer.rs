@@ -1,13 +1,14 @@
-//! 词法器：把源码切成带偏移的记号。
+//! The lexer: splits source text into tokens that carry byte offsets.
 //!
-//! 只认契约内的记号；遇到正则、`@`、单 `&`/`|` 等直接回 `Unsupported`，
-//! 让错误在编译期暴露而不是留到求值期。
+//! Only in-contract tokens are recognized; regexes, `@`, single `&`/`|` and the like answer
+//! `Unsupported` immediately, so errors surface at compile time rather than at evaluation
+//! time.
 
 use std::borrow::Cow;
 
 use crate::error::{Error, ErrorKind};
 
-/// 运算符与标点。
+/// Operators and punctuation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
     Eq3,
@@ -26,20 +27,21 @@ pub(crate) enum Op {
     Slash,
     Percent,
     Assign,
-    /// `??`（空值合并）：只在左值为 null/undefined 时取右值
+    /// `??` (nullish coalescing): takes the right operand only when the left one is
+    /// null/undefined
     Nullish,
 }
 
-/// 模板字面量的一个片段。
+/// One fragment of a template literal.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Seg<'a> {
-    /// 字面片段（转义已解码）
+    /// A literal fragment (escapes already decoded)
     Lit(Cow<'a, str>),
-    /// `${ ... }` 里的源码，交给解析器二次解析
+    /// Source inside `${ … }`, handed back to the parser for a second pass
     Src { src: &'a str, offset: usize },
 }
 
-/// 记号。
+/// A token.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tok<'a> {
     Num(f64),
@@ -63,16 +65,18 @@ pub(crate) enum Tok<'a> {
     Eof,
 }
 
-/// 带偏移的记号。
+/// A token with its byte offset.
 #[derive(Clone, Debug)]
 pub(crate) struct Token<'a> {
     pub tok: Tok<'a>,
     pub offset: usize,
-    /// 本记号之前是否跨过物理换行（含块注释内部的换行）。
+    /// Whether a physical newline was crossed before this token (including newlines inside
+    /// block comments).
     ///
-    /// JS 的 ASI 只认换行，不认"语法上是否还能接下去"，所以声明结束的判定
-    /// 必须能拿到这个事实；否则只能二选一：放过 `const a = 1 a === 1`（错），
-    /// 或拒绝换行结尾的合法声明（不少真实谓词就是这么写的）。
+    /// JS ASI looks only at line breaks, never at "could the grammar continue", so deciding
+    /// where a declaration ends needs this fact; without it the only options are accepting
+    /// `const a = 1 a === 1` (wrong) or rejecting legal declarations that end with a newline
+    /// (a shape many real predicates use).
     pub newline_before: bool,
 }
 
@@ -127,10 +131,12 @@ impl<'a> Lexer<'a> {
         Error::new(kind, msg.to_string()).with_offset(offset)
     }
 
-    /// 跳过空白与注释，返回是否跨过物理换行（注释内的换行同样算）。
+    /// Skips whitespace and comments, returning whether a physical newline was crossed
+    /// (newlines inside comments count too).
     ///
-    /// 空白集合跟 ECMAScript 对齐：ASCII 空白之外还包括 NBSP、BOM（U+FEFF）、
-    /// 各类 Unicode 空格；U+2028/U+2029 按行终止符处理（同时结束 `//` 注释）。
+    /// The whitespace set follows ECMAScript: beyond ASCII whitespace it includes NBSP, BOM
+    /// (U+FEFF) and the Unicode spaces; U+2028/U+2029 are treated as line terminators (and
+    /// also end a `//` comment).
     fn skip_trivia(&mut self) -> Result<bool, Error> {
         let mut newline = false;
         loop {
@@ -243,10 +249,11 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// `!` / `=` 家族：`!=` `!==` `==` `===` `=>` `=`，以及单独的 `!`。
+    /// The `!` / `=` family: `!=` `!==` `==` `===` `=>` `=`, plus a lone `!`.
     ///
-    /// 两族的共同形状是"看后一位是否 `=`，再看后两位是否 `=`"，只在
-    /// 双/三字符对应的运算符与"单字符回退是什么"上不同。
+    /// Both families share the shape "check whether the next byte is `=`, then whether the
+    /// one after that is `=`"; they differ only in the two/three-character operators and in
+    /// which single-character fallback applies.
     fn eq_family(&mut self, b: u8) -> Tok<'a> {
         let (two, three, lone) = if b == b'!' {
             (Tok::Op(Op::Ne2), Tok::Op(Op::Ne3), Tok::Bang)
@@ -274,7 +281,8 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// `<` / `>` 家族：带 `=` 时是 `<=` / `>=`，否则单字符。
+    /// The `<` / `>` family: `<=` / `>=` when followed by `=`, otherwise the single
+    /// character.
     fn rel_family(&mut self, b: u8) -> Tok<'a> {
         let (two, one) = if b == b'<' {
             (Op::Le, Op::Lt)
@@ -290,7 +298,8 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// `&&` / `||`：成对才是合法运算符，单个是位运算，直接拒绝。
+    /// `&&` / `||`: only the doubled form is a legal operator; a single character is a
+    /// bitwise operator and is rejected.
     fn logical_family(&mut self, b: u8, start: usize) -> Result<Tok<'a>, Error> {
         if self.peek_at(1) == Some(b) {
             self.pos += 2;
@@ -516,9 +525,11 @@ fn push_literal<'a>(
     Ok(())
 }
 
-/// 字面片段：有转义就解码成自有字符串，否则直接借用源码切片。
+/// A literal fragment: decode into an owned string when escapes are present, otherwise
+/// borrow the source slice directly.
 ///
-/// 字符串字面量与模板片段共用这一处，避免"解码 / 借用"的分叉写两遍。
+/// String literals and template fragments share this path so the decode/borrow branch is not
+/// written twice.
 fn lit(
     raw: &str,
     offset: usize,
@@ -534,7 +545,8 @@ fn lit(
     }
 }
 
-/// 模板字面量的 cooked value 会把原始 CRLF / CR 归一成 LF（转义的 `\r` 不变）。
+/// The cooked value of a template literal normalizes raw CRLF / CR to LF (an escaped `\r`
+/// is left alone).
 fn normalize_template_newlines(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
@@ -551,7 +563,7 @@ fn normalize_template_newlines(raw: &str) -> String {
     out
 }
 
-/// 单字符标点。
+/// A single-character punctuation mark.
 fn punct_tok<'a>(b: u8) -> Option<Tok<'a>> {
     Some(match b {
         b'(' => Tok::LParen,
@@ -568,7 +580,7 @@ fn punct_tok<'a>(b: u8) -> Option<Tok<'a>> {
     })
 }
 
-/// 单字符运算符。
+/// A single-character operator.
 fn single_op(b: u8) -> Option<Op> {
     Some(match b {
         b'+' => Op::Plus,
@@ -580,7 +592,7 @@ fn single_op(b: u8) -> Option<Op> {
     })
 }
 
-/// 解码字符串/模板里的转义序列。
+/// Decodes escape sequences in strings and templates.
 fn decode_escapes(raw: &str, offset: usize, normalize_newlines: bool) -> Result<String, Error> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.char_indices().peekable();

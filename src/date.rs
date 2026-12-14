@@ -1,45 +1,54 @@
-//! `Date` 内置对象：只保留「时刻」的数值语义（epoch 毫秒）。
+//! The `Date` built-in: numeric instant semantics only (epoch milliseconds).
 //!
-//! 自 0.1.17 起，字符串解析的语法与日历算术**统一收敛到
-//! [`js2rust_jsrt::date`](https://docs.rs/js2rust-jsrt)**（`parse_strict`，取
-//! `default-features = false` 时纯整数运算、无传递依赖）；本模块只剩部署策略与
-//! `Val` 桥接：
+//! Since 0.1.17 the string-parsing grammar and calendar arithmetic are **consolidated into
+//! [`js2rust_jsrt::date`](https://docs.rs/js2rust-jsrt)** (`parse_strict`; with
+//! `default-features = false` it is pure integer arithmetic with no transitive
+//! dependencies). This module keeps only deployment policy and `Val` bridging:
 //!
-//! - [`TZ_OFFSET_SEC`]：部署时区固定 `+08:00`（秒）。容器时区恒为该值，不做配置化。
-//! - [`now_ms`]：读真实时钟（`js2rust-jsrt` 的「无 I/O」红线所以不搬）。
-//! - [`clip`]：`f64` 上的 `TimeClip`（`Val::Date` 是 `f64` 毫秒）。
+//! - [`TZ_OFFSET_SEC`]: the deployment time zone, fixed to `+08:00` (in seconds); the
+//!   container time zone is always that value and is not configurable.
+//! - [`now_ms`]: reads the real clock (it stays here because of the "no I/O" red line of
+//!   `js2rust-jsrt`).
+//! - [`clip`]: `TimeClip` on `f64` (`Val::Date` holds `f64` milliseconds).
 //!
-//! 契约（对齐 `jsrt::date` 的严格版，由 `parse_strict` 承载）：
+//! The contract (matching the strict variant of `jsrt::date`, carried by `parse_strict`):
 //!
-//! - 值域：`Val::Num(f64)`，单位毫秒——不建对象、不做日历字段、不做格式化；
-//! - 构造：`new Date()` / `new Date(str)` / `new Date(num)`；
-//! - 解析：`YYYY-M-D[ T]HH:MM[:SS[.mmm]][Z|±HH[:MM]]`（月/日 1–2 位，date-only
-//!   legacy 对齐 quickjs）；带时间无时区后缀按 [`TZ_OFFSET_SEC`]，
-//!   **纯日期按 UTC**（ECMAScript 的 Date-only 形式；这不是笔误，与 `new Date('2024-01-01')`
-//!   在 V8/quickjs 里的结果一致）；`24:00:00.000` 滚动次日零点；
-//! - 不可解析（含空串、非法日历日如 `02-30`）→ `NaN`，比较恒 `false`；
-//! - `Date.now()` 取真实时钟，返回**数字**（不是 Date 对象）；
-//!   `.getTime()` 只对真正的 Date 值成立，`Date.now().getTime()` 在 JS 里是
-//!   TypeError，本 crate 求值期同样报错。
+//! - representation: `Val::Num(f64)` in milliseconds — no object, no calendar fields, no
+//!   formatting;
+//! - construction: `new Date()` / `new Date(str)` / `new Date(num)`;
+//! - parsing: `YYYY-M-D[ T]HH:MM[:SS[.mmm]][Z|±HH[:MM]]` (month and day take 1–2 digits; the
+//!   date-only legacy form matches quickjs); a date-time without a zone suffix uses
+//!   [`TZ_OFFSET_SEC`], while a **date-only string is UTC** (the ECMAScript Date-only form;
+//!   this is not a typo — it matches `new Date('2024-01-01')` in V8/quickjs);
+//!   `24:00:00.000` rolls to the next midnight;
+//! - unparsable input (including the empty string and invalid calendar dates such as
+//!   `02-30`) → `NaN`, after which every comparison is `false`;
+//! - `Date.now()` reads the real clock and returns a **number** (not a Date object);
+//!   `.getTime()` holds only for real Date values, so `Date.now().getTime()` — a TypeError
+//!   in JS — is an error at evaluation time here as well.
 //!
-//! 值在求值器里用 `Val::Date(ms)` 表示，而不是裸数字：Date 是对象，真值恒真、
-//! `===` 比引用、`==`/字符串化走 Date 的 ToPrimitive；只有算术/关系比较/
-//! `Math.floor` 才按 time value 转数字。
+//! Values are represented as `Val::Date(ms)` instead of a bare number: a Date is an object,
+//! always truthy, `===` compares references and `==`/stringification go through the Date
+//! `ToPrimitive`; only arithmetic, relational comparison and `Math.floor` convert it to a
+//! number through the time value.
 
-/// 部署时区固定为 `+08:00`（秒）。容器时区恒为该值，不做配置化。
+/// The deployment time zone, fixed to `+08:00` (in seconds); the container time zone is
+/// always this value and is not configurable.
 pub(crate) const TZ_OFFSET_SEC: i64 = 28_800;
 
-/// ECMAScript `TimeClip` 的界：`|t| > 8.64e15` 的日期是 Invalid Date。
+/// The ECMAScript `TimeClip` bound: a time with `|t| > 8.64e15` is an Invalid Date.
 const MAX_TIME_MS: f64 = 8.64e15;
 
-/// 现在（epoch 毫秒，整数）。
+/// The current time in epoch milliseconds, as an integer.
 ///
-/// JS `Date.now()` 返回整数毫秒；`SystemTime` 带纳秒精度，直接乘 1000 会得到
-/// 小数毫秒（`Math.floor(Date.now()) === Date.now()` 会变成 false）。这里按
-/// 毫秒截断，和 ECMAScript 的 time value 对齐。
+/// JS `Date.now()` returns integer milliseconds; `SystemTime` has nanosecond precision, so
+/// multiplying by 1000 directly would give fractional milliseconds (making
+/// `Math.floor(Date.now()) === Date.now()` false). The value is truncated to milliseconds
+/// here, matching the ECMAScript time value.
 ///
-/// 取不到系统时间（时钟早于 1970）时退回 `NaN`：`NaN` 的所有比较都是 `false`，
-/// 与 Invalid Date 一致，不会把「时间未知」误判成「时间符合」。
+/// If the system clock is unavailable (a clock earlier than 1970) this falls back to `NaN`:
+/// every comparison with `NaN` is `false`, matching an Invalid Date, so "time unknown" is
+/// never mistaken for "time matches".
 pub(crate) fn now_ms() -> f64 {
     match std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH) {
         Ok(d) => d.as_millis() as f64,
@@ -47,9 +56,11 @@ pub(crate) fn now_ms() -> f64 {
     }
 }
 
-/// `TimeClip`：先按 `ToIntegerOrInfinity` 截断（向零），再判界；`-0` 归零。
+/// `TimeClip`: truncate via `ToIntegerOrInfinity` (toward zero) first, then check the bound;
+/// `-0` becomes `+0`.
 ///
-/// 顺序不能反：`8.64e15 + 0.4` 截断后等于上界，是合法时刻；先判界会误判 NaN。
+/// The order matters: `8.64e15 + 0.4` truncates to the upper bound and is a valid instant,
+/// whereas checking the bound first would wrongly produce NaN.
 pub(crate) fn clip(ms: f64) -> f64 {
     if !ms.is_finite() {
         return f64::NAN;
@@ -61,10 +72,11 @@ pub(crate) fn clip(ms: f64) -> f64 {
     if t == 0.0 { 0.0 } else { t }
 }
 
-/// 日期字符串 → epoch 毫秒；不可解析返回 `NaN`。
+/// A date string to epoch milliseconds; unparsable input yields `NaN`.
 ///
-/// 语法、日历校验与时区策略全部在 `js2rust_jsrt::date::parse_strict`（单一实现），
-/// 这里只补本 crate 的失败值映射（`None → NaN`）与 `f64` 上的 `TimeClip`。
+/// Grammar, calendar validation and time-zone policy all live in
+/// `js2rust_jsrt::date::parse_strict` (the single implementation); this wrapper only adds
+/// this crate's failure mapping (`None → NaN`) and `TimeClip` on `f64`.
 pub(crate) fn parse(src: &str) -> f64 {
     js2rust_jsrt::date::parse_strict(src, TZ_OFFSET_SEC).map_or(f64::NAN, |ms| clip(ms as f64))
 }
@@ -73,7 +85,7 @@ pub(crate) fn parse(src: &str) -> f64 {
 mod tests {
     use super::{TZ_OFFSET_SEC, parse};
 
-    /// `2024-01-01T08:00:00+08:00` 是 1704067200000。
+    /// `2024-01-01T08:00:00+08:00` is 1704067200000.
     const ANCHOR: f64 = 1_704_067_200_000.0;
 
     #[test]

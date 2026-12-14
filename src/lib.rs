@@ -1,29 +1,33 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-//! 把无副作用的小段 JavaScript 谓词编译成 Rust 原生求值器。
+//! Compiles small, side-effect-free JavaScript predicates into native Rust evaluators.
 //!
-//! 设计约束（对外承诺）：
+//! Design constraints (public promises):
 //!
-//! - **运行时零依赖**：不引入 JS 引擎、不引入 serde、不引入 async-graphql；
-//! - **无 feature**：只有一种编译形态；
-//! - **无 `unsafe`**：`#![forbid(unsafe_code)]`；
-//! - **不做副作用**：函数声明、循环、正则、赋值表达式、`Date` 之外的其它内置对象一律编译期
-//!   拒绝；允许对局部变量做语句级赋值，但改不了 `item`/`params`。
-//!   `Date` 只保留时刻语义（内部是一个时刻值，不是毫秒数字：对象真值恒真，
-//!   `==`/`===` 按对象规则处理，见 README「日期与算术」），`Math` 只开放 `floor`。
+//! - **Zero runtime dependencies**: no JS engine, no serde, no async-graphql;
+//! - **No features**: exactly one build configuration;
+//! - **No `unsafe`**: `#![forbid(unsafe_code)]`;
+//! - **No side effects**: function declarations, loops, regular expressions, assignment
+//!   expressions and every built-in object other than `Date` are rejected at compile time.
+//!   Statement-level assignment to locals is allowed, but it can never touch
+//!   `item`/`params`. `Date` keeps instant semantics only (internally an instant value, not
+//!   a millisecond number: an object is always truthy and `==`/`===` follow object rules —
+//!   see "Dates and arithmetic" in the README), and `Math` exposes only `floor`.
 //!
-//! 支持与不支持的语法清单、以及逐条语义，见仓库 README。
+//! The list of supported and unsupported syntax, plus the per-rule semantics, lives in the
+//! repository README.
 //!
-//! 除了运行期求值，本 crate 也提供编译期检查 API（[`chain`]、[`nulls`]），
-//! 供 codegen 侧（如 js2rust 的定型 struct 模式）判断一条链该怎么生成、
-//! JS 的空值写法是否与定型类型冲突。
+//! Beyond runtime evaluation the crate also offers compile-time check APIs ([`chain`],
+//! [`nulls`]) so that codegen (for example the typed-struct mode of js2rust) can decide how
+//! a chain should be generated and whether a JS null-handling style conflicts with a typed
+//! target.
 //!
-//! 用法：`compile(src)?` 得到 [`Program`]，再对每行调用 [`Program::eval`]。
-//! 缓存、JSON 解析、异步集成都留给调用方。
+//! Usage: `compile(src)?` yields a [`Program`], then call [`Program::eval`] once per row.
+//! Caching, JSON parsing and async integration are left to the caller.
 
 mod ast;
-/// 本 crate 的版本号，供清单头与下游日志使用。
+/// This crate's version, used in the manifest header and by downstream logs.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod chain;

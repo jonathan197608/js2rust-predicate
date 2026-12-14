@@ -1,12 +1,13 @@
-//! JS 语义层：真值、相等、比较、字符串长度、整数解析。
+//! The JS semantics layer: truthiness, equality, comparison, string length, integer parsing.
 //!
-//! 这里集中了所有"看起来简单但边界极多"的规则，单独成模块以便逐条测试。
+//! All the "looks simple but is full of edge cases" rules live here, in one module so that
+//! they can be tested rule by rule.
 
 use core::cmp::Ordering;
 
 use crate::value::{Data, Val};
 
-/// JS 真值判断。
+/// JS truthiness.
 pub(crate) fn truthy<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
     match v {
         Val::Undefined | Val::ShortCircuit | Val::Null => false,
@@ -18,7 +19,8 @@ pub(crate) fn truthy<'a, D: Data<'a>>(v: &Val<'a, D>) -> bool {
     }
 }
 
-/// `SameValueZero`：`===` 的差别只在 NaN 与自身相等（`Array.prototype.includes` 用它）。
+/// `SameValueZero`: like `===` except that NaN equals itself (used by
+/// `Array.prototype.includes`).
 pub(crate) fn same_value_zero<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool {
     match (a, b) {
         (Val::Num(x), Val::Num(y)) => x.is_nan() && y.is_nan() || x == y,
@@ -26,11 +28,12 @@ pub(crate) fn same_value_zero<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -
     }
 }
 
-/// 严格相等 `===`：类型不同即 false，数字按 `f64` 比较。
+/// Strict equality `===`: different types are false, numbers compare as `f64`.
 ///
-/// 数组/对象是引用语义，游标无法表达引用身份：本函数对它们返回 false，
-/// 但调用方（`eval::Node::StrictEq`、数组 `.includes`/`.indexOf`）在引用参与时
-/// 会先报 `Unsupported`，不让这个占位结果流到用户面前。
+/// Arrays and objects have reference semantics and a cursor cannot express reference
+/// identity, so this function returns false for them; callers (`eval::Node::StrictEq`, the
+/// array `.includes`/`.indexOf`) report `Unsupported` whenever a reference is involved, so
+/// this placeholder never reaches the user.
 pub(crate) fn strict_eq<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool {
     match (a, b) {
         (Val::Undefined, Val::Undefined) => true,
@@ -42,10 +45,10 @@ pub(crate) fn strict_eq<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool
     }
 }
 
-/// 抽象相等 `==`：只覆盖原始类型。
+/// Abstract equality `==`: primitives only.
 ///
-/// 数组/对象参与比较时一律返回 false（JS 会走 ToPrimitive，真实谓词中不存在该用法；
-/// 审计阶段的 goldens 会捕捉任何偏离）。
+/// Arrays and objects always compare false here (JS would go through ToPrimitive, a form
+/// that never appears in real predicates; the audit goldens catch any deviation).
 pub(crate) fn loose_eq<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool {
     use Val::*;
     match (a, b) {
@@ -65,11 +68,12 @@ pub(crate) fn loose_eq<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> bool 
     }
 }
 
-/// 抽象关系比较（`<` `<=` `>` `>=` 的共同基础）。
+/// Abstract relational comparison, the common basis of `<` `<=` `>` `>=`.
 ///
-/// 两侧都是字符串时按 **UTF-16 码元序**（ECMAScript 的规则；BMP 之外与 Rust 的
-/// 码点序不同，如 `"😀" < "\u{FFFD}"` 在 JS 为 true、按码点序为 false）；
-/// 否则都转成数字（NaN 参与则返回 `None`）。
+/// When both sides are strings it compares by **UTF-16 code-unit order** (the ECMAScript
+/// rule; outside the BMP this differs from Rust's code-point order — for instance
+/// `"😀" < "\u{FFFD}"` is true in JS and false by code points); otherwise both sides are
+/// converted to numbers (any NaN yields `None`).
 pub(crate) fn compare<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> Option<Ordering> {
     match (a, b) {
         (Val::Str(x), Val::Str(y)) => Some(str_cmp_utf16(x, y)),
@@ -81,10 +85,10 @@ pub(crate) fn compare<'a, D: Data<'a>>(a: &Val<'a, D>, b: &Val<'a, D>) -> Option
     }
 }
 
-/// 按 UTF-16 码元比较两个 JS 字符串。
+/// Compares two JS strings by UTF-16 code units.
 ///
-/// 纯 ASCII 时 UTF-8 字节序与 UTF-16 码元序一致，走一次 `is_ascii` 快路径
-/// （日期、编号、状态码这类热路径字段都是 ASCII）。
+/// For pure ASCII, UTF-8 byte order equals UTF-16 code-unit order, which one `is_ascii` fast
+/// path covers (date, identifier and status-code fields on the hot path are all ASCII).
 fn str_cmp_utf16(a: &str, b: &str) -> Ordering {
     if a.is_ascii() && b.is_ascii() {
         return a.cmp(b);
@@ -102,7 +106,7 @@ fn str_cmp_utf16(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// 抽象数值转换（`ToNumber`）。
+/// Abstract numeric conversion (`ToNumber`).
 pub(crate) fn to_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<f64> {
     match v {
         Val::Num(n) => Some(*n),
@@ -117,10 +121,11 @@ pub(crate) fn to_number<'a, D: Data<'a>>(v: &Val<'a, D>) -> Option<f64> {
     }
 }
 
-/// ECMAScript `WhiteSpace` + `LineTerminator` 全集。
+/// The full ECMAScript `WhiteSpace` + `LineTerminator` set.
 ///
-/// 不能用 `char::is_whitespace`：它多算了 U+0085(NEL)，JS 不把它当空白
-/// （`"\\u00851" == 1` 为 false）。按规范逐个列出 Zs/制表/换行/BOM。
+/// `char::is_whitespace` cannot be used: it also counts U+0085 (NEL), which JS does not treat
+/// as whitespace (`"\\u00851" == 1` is false). Zs, tab, line terminators and BOM are listed
+/// individually per the specification.
 pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
         c,
@@ -137,10 +142,11 @@ pub(crate) fn is_js_space(c: char) -> bool {
     )
 }
 
-/// JS `Number(string)`：去首尾空白、空串为 0、`0x`/`0o`/`0b` 前缀、`Infinity`。
+/// JS `Number(string)`: trims surrounding whitespace, the empty string is 0, `0x`/`0o`/`0b`
+/// prefixes and `Infinity` are accepted.
 ///
-/// Rust 的 `parse::<f64>` 额外接受 `inf`/`infinity`/`nan` 等 JS 不认的写法，
-/// 所以先校验字面量形状，再做解析。
+/// Rust's `parse::<f64>` additionally accepts `inf`/`infinity`/`nan`, which JS rejects, so
+/// the literal shape is validated before parsing.
 pub(crate) fn str_to_number(s: &str) -> f64 {
     let t = s.trim_matches(is_js_space);
     if t.is_empty() {
@@ -167,7 +173,7 @@ pub(crate) fn str_to_number(s: &str) -> f64 {
     }
 }
 
-/// 去掉 `0x`/`0o`/`0b` 前缀（大小写不敏感），返回剩余数字串。
+/// Strips a `0x`/`0o`/`0b` prefix (case-insensitive) and returns the remaining digits.
 fn strip_radix<'s>(s: &'s str, prefix: &str) -> Option<&'s str> {
     let head = s.get(..2)?;
     if head.eq_ignore_ascii_case(prefix) {
@@ -177,7 +183,8 @@ fn strip_radix<'s>(s: &'s str, prefix: &str) -> Option<&'s str> {
     }
 }
 
-/// 按进制累加（JS 允许超出 f64 精度的长串，按浮点近似即可）。
+/// Accumulates in the given radix (JS allows strings longer than f64 precision, so a
+/// floating-point approximation is fine).
 fn radix_value(digits: &str, radix: u32) -> f64 {
     if digits.is_empty() {
         return f64::NAN;
@@ -192,7 +199,8 @@ fn radix_value(digits: &str, radix: u32) -> f64 {
     value
 }
 
-/// 是否是合法的十进制数字面量形状：`[+-]? (digits [. digits?]? | .digits) ([eE][+-]?digits)?`
+/// Whether this is a well-formed decimal literal:
+/// `[+-]? (digits [. digits?]? | .digits) ([eE][+-]?digits)?`
 fn is_decimal_literal(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
@@ -231,20 +239,23 @@ fn is_decimal_literal(s: &str) -> bool {
     i == b.len()
 }
 
-/// JS 字符串长度：按 UTF-16 码元计（emoji 占 2）。
+/// JS string length: counted in UTF-16 code units (an emoji counts as 2).
 pub(crate) fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
-/// JS `parseInt(str, radix)` 的完整形态（ES2020 §18.2.5）：
+/// The complete JS `parseInt(str, radix)` behaviour (ES2020 §18.2.5):
 ///
-/// - radix 经数字转换后取整（`'16'` → 16、`['16']` → 16；NaN/±Inf 与缺省同为 0 → 自动模式）；
-/// - `r == 0`（自动）：`0x` 前缀走十六进制，否则取十进制前缀；
-/// - `r < 2 || r > 36`（含 1、负数、37）：恒 `NaN`；
-/// - `r == 16`：允许剥离可选的 `0x`/`0X` 前缀（`parseInt('0x10', 16)` = 16，
-///   `parseInt('ff', 16)` = 255）；其余进制按该进制取连续合法数字前缀；
-/// - 符号在进位制剥离**之前**处理（`parseInt('-0x10', 16)` = -16）；
-/// - 空白、正负号之后无合法数字 → `NaN`。
+/// - radix goes through numeric conversion and is then truncated (`'16'` → 16, `['16']` →
+///   16; NaN/±Inf behave like absent, i.e. 0 → automatic mode);
+/// - `r == 0` (automatic): a `0x` prefix means hexadecimal, otherwise a decimal prefix is
+///   taken;
+/// - `r < 2 || r > 36` (including 1, negatives and 37): always `NaN`;
+/// - `r == 16`: an optional `0x`/`0X` prefix may be stripped (`parseInt('0x10', 16)` = 16,
+///   `parseInt('ff', 16)` = 255); other radices take the longest valid digit prefix;
+/// - the sign is handled **before** stripping the radix prefix (`parseInt('-0x10', 16)` =
+///   -16);
+/// - no valid digits after whitespace and an optional sign → `NaN`.
 pub(crate) fn parse_int_radix(s: &str, radix: Option<f64>) -> f64 {
     let r = match radix {
         // -0 / NaN / ±Infinity 一律按 0（自动模式）处理，对齐 ToInt32 语义

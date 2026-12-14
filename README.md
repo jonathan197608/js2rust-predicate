@@ -13,6 +13,10 @@ dependencies.
 
 zero transitive dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 · MSRV 1.96
 
+API docs on docs.rs are generated from the source and written in English. The original Chinese
+versions of those doc comments are kept as project documentation under
+[`docs/zh-CN/`](docs/zh-CN/index.md), one page per source file.
+
 ## What it does
 
 At startup it compiles a JS predicate (a few statements plus a final expression) into an
@@ -261,6 +265,9 @@ Date 解析自 0.1.17 起统一在 [`js2rust-jsrt`](https://crates.io/crates/js2
 `date` 模块，纯整数运算）；除此之外运行时不再有其它依赖。
 
 zero transitive dependencies · no features · `#![forbid(unsafe_code)]` · edition 2024 · MSRV 1.96
+
+docs.rs 上的 API 文档由源码生成、正文为英文。这些文档注释的中文原文按源文件整理在
+[`docs/zh-CN/`](docs/zh-CN/index.md)（每个 `src/*.rs` 一页）。
 
 ## 它做什么
 
