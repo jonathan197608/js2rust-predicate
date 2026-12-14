@@ -2,6 +2,28 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.20] - 2026-12-14
+
+### Changed（文档双语，面向 crates.io 与 GitHub）
+
+- **`README.md` 改为中英双语**：英文在前（crates.io 的 crate 页面直接渲染 README，
+  此前整页中文），中文原样保留在后，顶部加 `English | 中文` 跳转。内容未增删，
+  只做翻译与分段；`README.md` 仍在 `include` 列表里，发布包同步生效。
+- `xcheck-core` 的 `description` 改为英文（`publish = false`，不影响 crates.io，
+  只为仓库内一致）。
+
+### Fixed（审计误报）
+
+- **`audit compare` 复用宽容日期软计数**：quickjs 接受、本 crate 契约外取 `NaN`
+  的 legacy 日期串（`2024-02-30`、`2024/01/01`、`1`、`Jan 1 2024` 等）此前只有
+  `dates` 子命令软计数，`compare` 把它们当成硬差异报出来，掩盖真正的偏差。
+  清单抽到 `audit/src/lenient.rs`，两套对拍共用一份；判定只针对标量字符串，
+  对象/数组最多递归一层，避免无关字段碰巧同值造成漏报。
+
+### Removed
+
+- `.idea/` 移出版本控制并加入 `.gitignore`（IDE 配置不再随仓库分发）。
+
 ## [0.1.19] - 2026-12-10
 
 ### Added（清单生成下沉到库，`build.rs` 一句话）
