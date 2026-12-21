@@ -5,12 +5,12 @@
 - `cargo-xcheck`（`xcheck/`）是它的命令行外壳；
 - 消费方 `build.rs` 调 [`build::emit()`] 一句话把清单生成到 `$OUT_DIR`。
 
-`publish = false`：跟着仓库走 subtree 或 path 依赖，不经 crates.io。
+随仓库发布到 crates.io；消费方按版本依赖它（`xcheck-core = "0.1"`）。
 
 ## 在 build.rs 里一句话生成清单
 
 ```rust,ignore
-// 消费方 pgorm/build.rs
+// consumer build.rs
 fn main() {
     xcheck_core::build::emit();
 }
@@ -18,7 +18,7 @@ fn main() {
 
 ```toml
 [build-dependencies]
-xcheck-core = { path = "../tools/js2rust-predicate/xcheck-core" }
+xcheck-core = "0.1"
 ```
 
 生成后这样内联（`OUT_DIR` 只对被编译包自身可见，所以 build.rs 与 `include_str!`
@@ -69,7 +69,7 @@ fn main() {
 
 `␞` 是 `\u{1e}`；按字节切分，末条也带分隔符。`js` 原样保存（可含换行），所以这份
 文件要 `-text -diff`、禁止 EOL 转换。头行 `crate` 取自 `js2rust_predicate::VERSION`，
-即依赖解析到的版本；因此 subtree 升级后清单自然换代，不需要人工改头行。
+即依赖解析到的版本；因此依赖升级后清单自然换代，不需要人工改头行。
 
 ## 确定性
 

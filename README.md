@@ -31,9 +31,9 @@ codegen tool that emits `.rs` sources, while this crate produces an in-memory `P
 
 ## Tooling in this repository
 
-`xcheck-core/` (lib `xcheck_core`) plus `xcheck/` (package `cargo-xcheck`), both
-`publish = false`. Scanning, deduplication, manifest rendering and gates have exactly one
-implementation, in `xcheck-core`, shared by both entry points:
+`xcheck-core/` (lib `xcheck_core`) plus `xcheck/` (package `cargo-xcheck`), both published
+to crates.io in lockstep with this crate. Scanning, deduplication, manifest rendering and
+gates have exactly one implementation, in `xcheck-core`, shared by both entry points:
 
 ```rust,ignore
 // consumer build.rs: one line writes the manifest into $OUT_DIR, then include_str! it
@@ -43,7 +43,7 @@ fn main() {
 ```
 
 ```text
-cargo install --path xcheck
+cargo install cargo-xcheck --version 0.1 --locked
 cargo xcheck version                          # which tool build and which compiler
 cargo xcheck report --root <source-dir>       # parse / dynamic text / compile gates
 cargo xcheck manifest --out target/xxx.txt    # only when a copy must be kept
@@ -279,8 +279,8 @@ docs.rs 上的 API 文档由源码生成、正文为英文。这些文档注释�
 
 ## 仓库里的工具
 
-`xcheck-core/`（lib `xcheck_core`）+ `xcheck/`（包名 `cargo-xcheck`），两个都
-`publish = false`。扫描、去重、清单渲染、门禁只有一份实现，放在 `xcheck-core` 里，
+`xcheck-core/`（lib `xcheck_core`）+ `xcheck/`（包名 `cargo-xcheck`），两个都随本 crate
+同步发布到 crates.io。扫描、去重、清单渲染、门禁只有一份实现，放在 `xcheck-core` 里，
 两个入口共用：
 
 ```rust,ignore
@@ -291,7 +291,7 @@ fn main() {
 ```
 
 ```text
-cargo install --path xcheck
+cargo install cargo-xcheck --version 0.1 --locked
 cargo xcheck version                          # 确认装的工具与编译器是哪一版
 cargo xcheck report --root <源码目录>          # 解析 / 动态文本 / 编译三项门禁
 cargo xcheck manifest --out target/xxx.txt    # 需要留档时生成一份

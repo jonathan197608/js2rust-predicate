@@ -1,6 +1,7 @@
 name: publish
 
-# 只在打 tag 时发布：`git tag v0.1.0 && git push origin v0.1.0`
+# 只在打 tag 时发布：`git tag v0.1.22 && git push origin v0.1.22`
+# 一次 tag 发布三个包，顺序固定：js2rust-predicate → xcheck-core → cargo-xcheck。
 # 需要 `CARGO_REGISTRY_TOKEN`（crates.io 的 publish token）。token 存在名为
 # `cargo` 的 Environment 里（环境级 secret），因此本 job 必须声明同一个
 # environment——否则环境 secret 不可见，发布步骤会拿到空 token。名字逐字一致。
@@ -20,18 +21,42 @@ jobs:
       - name: 门禁（与 ci.yml 一致）
         run: |
           cargo fmt --all --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
-          cargo doc --no-deps
-      - name: tag 与 crate 版本一致
+          cargo clippy --workspace --exclude audit --all-targets --locked -- -D warnings
+          cargo test --workspace --exclude audit --locked
+          cargo doc --no-deps --workspace --exclude audit --locked
+      - name: tag 与三个包版本一致
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
-          test "$tag" = "$version" || { echo "tag $tag != Cargo.toml $version"; exit 1; }
-      - name: 发布预检（真实解包编译）
-        run: cargo publish --dry-run
-      - name: 发布
-        run: cargo publish
+          cargo metadata --no-deps --format-version 1 | python3 -c '
+          import json, sys
+          pkgs = {p["name"]: p["version"] for p in json.load(sys.stdin)["packages"]}
+          want = ["js2rust-predicate", "xcheck-core", "cargo-xcheck"]
+          bad = [f"{n}={pkgs.get(n)}" for n in want if pkgs.get(n) != sys.argv[1]]
+          if bad:
+              print("版本不一致:", ", ".join(bad), "tag=", sys.argv[1]); sys.exit(1)
+          print("lockstep:", ", ".join(f"{n}={pkgs[n]}" for n in want))
+          ' "$tag"
+      - name: 发布（按依赖顺序）
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           CARGO_TERM_COLOR: always
+        run: |
+          set -u
+          publish() {
+            pkg="$1"
+            for attempt in 1 2 3 4 5 6; do
+              out="$(cargo publish -p "$pkg" --locked 2>&1)" && { echo "$out"; return 0; }
+              echo "$out"
+              case "$out" in
+                *"already uploaded"*|*"already exists"*)
+                  echo "$pkg 已在 crates.io 上，跳过"; return 0 ;;
+              esac
+              echo "发布 $pkg 失败（第 $attempt 次），等待索引传播后重试"
+              sleep 20
+            done
+            return 1
+          }
+          # 根包先上，xcheck-core 依赖它；cargo-xcheck 再依赖 xcheck-core。
+          publish js2rust-predicate
+          publish xcheck-core
+          publish cargo-xcheck

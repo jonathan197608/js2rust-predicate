@@ -1,7 +1,7 @@
 //! `build.rs` 支持：一句话把清单生成到 `$OUT_DIR`。
 //!
 //! ```rust,ignore
-//! // 消费方 pgorm/build.rs
+//! // consumer build.rs
 //! fn main() {
 //!     xcheck_core::build::emit();
 //! }

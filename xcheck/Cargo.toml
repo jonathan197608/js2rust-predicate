@@ -1,11 +1,12 @@
 [package]
 name = "cargo-xcheck"
-version = "0.1.21"
+version = "0.1.22"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
 description = "`cargo xcheck` — check every `@filter(js:)` site in GraphQL sources and regenerate the inline filter manifest"
-publish = false
+repository = "https://github.com/jonathan197608/js2rust-predicate"
+readme = "README.md"
 
 [lib]
 name = "cargo_xcheck"

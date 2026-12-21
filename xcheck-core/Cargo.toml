@@ -1,12 +1,11 @@
 [package]
 name = "xcheck-core"
-version = "0.1.21"
+version = "0.1.22"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
 description = "Scans `@filter(js:)` sites in GraphQL sources and renders the filter manifest, sharing one implementation between `cargo-xcheck` and consumer build scripts"
 repository = "https://github.com/jonathan197608/js2rust-predicate"
-publish = false
 
 [lib]
 name = "xcheck_core"

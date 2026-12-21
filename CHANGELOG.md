@@ -2,6 +2,24 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.22] - 2026-12-21
+
+### Changed（xcheck 工具链发布到 crates.io）
+
+- **`xcheck-core` 与 `cargo-xcheck` 去掉 `publish = false`**：两个包与根包 0.1.22 同步发布，
+  消费方不再需要 subtree/path 依赖；`xcheck-core` 作为 `build.rs` 的
+  `[build-dependencies]` 按版本引用，`cargo-xcheck` 用
+  `cargo install cargo-xcheck --version 0.1 --locked` 安装。
+- `cargo-xcheck` 补充 `repository` / `readme` 字段，消除 `cargo package` 的元数据告警。
+- `publish.yml` 改为一次 tag 发布三个包，顺序固定：`js2rust-predicate` → `xcheck-core` →
+  `cargo-xcheck`，带索引传播重试；tag 校验改为三个包版本一致；门禁改跑
+  `--workspace --exclude audit`（此前只覆盖默认成员根包）。
+
+### Changed（文档去消费方化）
+
+- `xcheck-core/README.md` 与 `src/build.rs` 的示例把消费方名字 `pgorm` 换成通用写法；
+  安装与依赖示例从 `--path` / 相对路径更新为 crates.io 版本。
+
 ## [0.1.21] - 2026-12-14
 
 ### Changed（文档面向 docs.rs 英文化）

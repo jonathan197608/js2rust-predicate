@@ -4,13 +4,13 @@
 生成可 `include_str!` 内联的清单，并对每条文本做编译门禁。
 
 本包只是命令行外壳：扫描、渲染、门禁的全部逻辑在 [`xcheck-core`](../xcheck-core/README.md)，
-与消费方 `build.rs` 用的是同一份实现。两个都 `publish = false`，
+与消费方 `build.rs` 用的是同一份实现。两个包都发布到 crates.io，
 装一次即可在任意仓库使用同一条命令。
 
 ## 安装
 
 ```text
-cargo install --path xcheck          # 在 js2rust-predicate 仓库根目录
+cargo install cargo-xcheck --version 0.1 --locked
 ```
 
 `cargo` 会把 `PATH` 里的 `cargo-xcheck` 当子命令：
