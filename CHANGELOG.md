@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.23] - 2026-12-21
+
+### Fixed
+
+- **刷新 `Cargo.lock` 中的 serde 到 1.0.230**：1.0.229 已被 crates.io yank，
+  内网镜像 `cargo install --locked` 会刷三条 yanked 告警；升级后锁定版本可用，安装输出干净。
+- **明确 Windows 映射盘 `warn: could not canonicalize path` 的来源**：该告警由 rustup 1.29.0
+  代理查找目录 toolchain override 时逐级 canonicalize 当前目录及父目录产生
+  （`src/settings.rs::path_to_key` → `src/utils/mod.rs::canonicalize_path`），
+  不是 `cargo-xcheck` 输出；xcheck 不调用 `canonicalize`，`version` 不访问文件系统。
+  README 与 `xcheck/README.md` 补充了绕过方式（`cargo +stable xcheck ...` /
+  `RUSTUP_TOOLCHAIN`、直接调用 `cargo-xcheck`、或升级 rustup）。
+
 ## [0.1.22] - 2026-12-21
 
 ### Changed（xcheck 工具链发布到 crates.io）

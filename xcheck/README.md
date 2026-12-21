@@ -22,6 +22,24 @@ cargo xcheck report
 cargo xcheck version      # 或 --version：看工具链接的编译器版本
 ```
 
+## 常见问题
+
+### Windows 映射盘启动时出现 `warn: could not canonicalize path ...`
+
+这组告警**不是 `cargo-xcheck` 打印的**：xcheck 自身不调用 `canonicalize`，`version`
+子命令也不访问文件系统。告警来自 rustup 1.29.0 的代理（`cargo` 本身是 rustup shim）：
+为查找目录级 toolchain override，它从当前目录向上逐级检查父目录，并对每个存在的目录
+调用 `canonicalize_path`（`src/settings.rs::path_to_key` → `src/utils/mod.rs`）；
+在 `GetFinalPathNameByHandle` 失败的映射盘（如云电脑的 `N:`）上每次回退都会打一行
+`warn:`，所以目录有几级就出现几行。
+
+绕过方式（任选其一）：
+
+- 显式指定工具链跳过目录 override 查找：`cargo +stable xcheck version`，或设置
+  `RUSTUP_TOOLCHAIN=stable`；
+- 直接运行 `cargo-xcheck` 二进制（不经过 cargo/rustup 代理）；
+- 升级 rustup 到已改为按目录标识（而非路径 canonicalize）查找 override 的版本。
+
 ## 三条命令
 
 | 命令 | 作用 | 退出码 |

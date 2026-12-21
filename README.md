@@ -54,6 +54,13 @@ merge baseline. See `xcheck-core/README.md` and `xcheck/README.md`. At runtime t
 crate depends only on the zero-dependency `date` module of `js2rust-jsrt`; tooling
 dependencies (including `async-graphql-parser`) stay inside `xcheck-core/`.
 
+On Windows mapped/virtual drives, `warn: could not canonicalize path ...` lines printed
+before `cargo xcheck` output come from the rustup 1.29.0 proxy looking up directory
+toolchain overrides (`src/settings.rs::path_to_key`), not from `cargo-xcheck` (which never
+calls `canonicalize`, and whose `version` does no filesystem I/O). Run an explicit toolchain
+(`cargo +stable xcheck ...` or `RUSTUP_TOOLCHAIN`), invoke `cargo-xcheck` directly, or
+upgrade rustup once the directory-identity lookup fix is released.
+
 ## Usage
 
 `Program` is immutable and `Send + Sync`, so it can be shared behind an `Arc`; caching is
@@ -300,6 +307,12 @@ cargo xcheck manifest --out target/xxx.txt    # 需要留档时生成一份
 清单是生成物：不进仓库、不做跨分支合并的基线。细节见 `xcheck-core/README.md`
 与 `xcheck/README.md`。主 crate 运行时只剩 `js2rust-jsrt` 的零依赖 `date` 模块，
 工具链依赖（含 `async-graphql-parser`）只在 `xcheck-core/` 里。
+
+在 Windows 映射盘/虚拟盘上，`cargo xcheck` 启动前出现的 `warn: could not canonicalize path ...`
+来自 rustup 1.29.0 代理查找目录 toolchain override 的过程
+（`src/settings.rs::path_to_key`），不是 `cargo-xcheck` 输出：xcheck 不调用 `canonicalize`，
+`version` 也不访问文件系统。可用显式工具链（`cargo +stable xcheck ...` 或 `RUSTUP_TOOLCHAIN`）、
+直接调用 `cargo-xcheck`，或等 rustup 发布按目录标识比较的修复版本后升级。
 
 ## 用法
 
