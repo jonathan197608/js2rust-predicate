@@ -37,16 +37,50 @@ impl Site {
     }
 
     /// 文本里还留着宿主串的插值/格式化占位，说明谓词仍是运行期拼出来的。
+    ///
+    /// 三种形态按「会不会拼出不同文本」判：
+    ///
+    /// - `${` —— 模板插值，字面量里出现同样是动态（`js: "item.code === '${code}'"` 是典型形态）；
+    /// - `%s` —— printf 占位，同样不分字面量内外（`js: "item.code === '%s'"`）；
+    /// - 裸 `$` —— 只认**字符串字面量之外**且后接标识符首字符的形态（`$jsFilter`）。字面量里的
+    ///   `'$100'` / `'US$'` 是静态金额与编码，判成动态会把正确谓词拦在门外。
     pub fn dynamic(&self) -> Option<&'static str> {
         if self.js.contains("${") {
-            Some("${}")
-        } else if self.js.contains("%s") {
-            Some("%s")
-        } else if self.js.contains('$') {
-            Some("$")
-        } else {
-            None
+            return Some("${}");
         }
+        if self.js.contains("%s") {
+            return Some("%s");
+        }
+        let bytes = self.js.as_bytes();
+        let mut i = 0usize;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let byte = bytes[i];
+            match quote {
+                Some(q) => {
+                    if byte == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if byte == q {
+                        quote = None;
+                    }
+                }
+                None => {
+                    if byte == b'\'' || byte == b'"' || byte == b'`' {
+                        quote = Some(byte);
+                    } else if byte == b'$'
+                        && bytes
+                            .get(i + 1)
+                            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                    {
+                        return Some("$");
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
     }
 }
 
@@ -71,8 +105,9 @@ impl Scan {
             match out.iter_mut().find(|seen| seen.js == site.js) {
                 Some(seen) => {
                     if site.path < seen.path || (site.path == seen.path && site.line < seen.line) {
-                        seen.path = site.path.clone();
-                        seen.line = site.line;
+                        // 整条替换：`sha` 是**该站点源码片段**的哈希，只换 path/line 会让
+                        // 位置与指纹来自两个不同站点，拿 sha 回查那一行必然对不上。
+                        *seen = site.clone();
                     }
                 }
                 None => out.push(site.clone()),
@@ -152,15 +187,25 @@ fn excluded(root: &Path, path: &Path, excludes: &[String]) -> bool {
 }
 
 fn scan_file(root: &Path, path: &Path, out: &mut Scan) {
-    let Ok(text) = fs::read_to_string(path) else {
-        // 非 UTF-8 源码：不可能承载合法的 GraphQL 字面量，记录但不失败
-        return;
-    };
     let rel = path
         .strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/");
+    let Ok(text) = fs::read_to_string(path) else {
+        // 读不出 UTF-8 就无法断言「这个文件里没有站点」。静默跳过等于漏扫：
+        // 清单少一条、门禁照常 OK，最难发现。所以记失败，让构建红出来。
+        out.failures.push(Failure {
+            path: rel,
+            line: 1,
+            reason: "文件不是合法 UTF-8，无法扫描（先转码或加入 --exclude）".to_string(),
+        });
+        return;
+    };
+
+    // 注释区间先算一次：`@filter` 出现在注释里（不管是行首注释还是行尾注释、
+    // 块注释里不带 `*` 的正文）都不是站点。逐命中回扫一行既慢又不准。
+    let comments = comment_ranges(&text);
 
     let mut from = 0usize;
     while let Some(at) = text[from..].find("@filter") {
@@ -174,7 +219,7 @@ fn scan_file(root: &Path, path: &Path, out: &mut Scan) {
             continue;
         }
         // 注释里举例说明 `@filter(js:)` 也不是站点
-        if in_line_comment(&text, start) {
+        if in_comment(&comments, start) {
             continue;
         }
         let Some(open) = directive_open(&text, start) else {
@@ -277,14 +322,88 @@ fn preceded_by_keyword(text: &str, at: usize, keyword: &str) -> bool {
         .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
 }
 
-/// `@filter` 是否落在单行注释 / 块注释行里。
-fn in_line_comment(text: &str, at: usize) -> bool {
-    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    let prefix = text[line_start..at].trim_start();
-    prefix.starts_with("//")
-        || prefix.starts_with("*")
-        || prefix.starts_with("/*")
-        || prefix.starts_with('#')
+/// 源码里的注释区间（`//`→行尾、`/*`→`*/`、行首 `#`→行尾），升序不重叠。
+///
+/// 只看「`@filter` 是否落在注释里」需要精确区间：`x := 1 // @filter(js: …)` 与块注释
+/// 里不带 `*` 的正文都是注释，但整行并不以注释符开头。字符串字面量里的 `//` 不是注释，
+/// 所以扫描先认引号（`'` `"` `` ` `` 与 `"""`），引号内的内容一律按文本跳过。
+///
+/// 已知近似：模板字面量里 `${...}` 内层再套反引号时会提前收尾，正则 `/a\/b/` 里的
+/// `/` 也不识别——两者在谓词里都不出现，宁可少判注释（多扫一个站点）也不误判。
+fn comment_ranges(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    // 当前行到 i 之前是否只有空白：只给 `#` 用（GraphQL 行首注释 / shebang），
+    // 避免把 JS 私有字段 `this.#x` 当成注释。
+    let mut line_only_space = true;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\r' => i += 1,
+            b'\n' => {
+                line_only_space = true;
+                i += 1;
+            }
+            b'\'' | b'"' | b'`' => {
+                i = skip_quoted(bytes, i);
+                line_only_space = false;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                let end = line_end(text, i);
+                out.push((i, end));
+                i = end;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                let end = text[i + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |k| i + 2 + k + 2);
+                out.push((i, end));
+                i = end;
+                line_only_space = false;
+            }
+            b'#' if line_only_space => {
+                let end = line_end(text, i);
+                out.push((i, end));
+                i = end;
+            }
+            _ => {
+                i += 1;
+                line_only_space = false;
+            }
+        }
+    }
+    out
+}
+
+/// 行尾位置（不含换行符）。
+fn line_end(text: &str, from: usize) -> usize {
+    text[from..].find('\n').map_or(text.len(), |k| from + k)
+}
+
+/// 跳过引号串，返回结束引号之后的位置；未闭合则返回文本末尾。
+fn skip_quoted(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    if quote == b'"' && bytes[start..].starts_with(b"\"\"\"") {
+        return skip_block_string(bytes, start).unwrap_or(bytes.len());
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b if b == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// `pos` 是否落在某个注释区间里（区间已按起点升序）。
+fn in_comment(ranges: &[(usize, usize)], pos: usize) -> bool {
+    match ranges.binary_search_by(|&(start, _)| start.cmp(&pos)) {
+        Ok(_) => true,
+        Err(0) => false,
+        Err(idx) => ranges[idx - 1].1 > pos,
+    }
 }
 
 /// `@filter` 之后允许空白，返回 `(` 的位置。
@@ -569,20 +688,116 @@ mod tests {
     }
 
     #[test]
-    fn line_comment_is_not_a_site() {
-        let at = |src: &str| src.find("@filter").expect("测试串含 @filter");
-        assert!(in_line_comment(
-            "// 用于替代 @filter(js:)",
-            at("// 用于替代 @filter(js:)")
+    fn comment_ranges_cover_line_block_and_hash() {
+        let text = "var a = 1 // tail\n/*\nno star\n*/\n# hash\nvar b = \"// not a comment\"\nvar c = /x/.test(y)\n";
+        let ranges = comment_ranges(text);
+        let at = |needle: &str| text.find(needle).expect("测试串含该片段");
+        assert!(in_comment(&ranges, at("tail")), "{ranges:?}");
+        assert!(in_comment(&ranges, at("no star")), "{ranges:?}");
+        assert!(in_comment(&ranges, at("hash")), "{ranges:?}");
+        assert!(!in_comment(&ranges, at("not a comment")), "{ranges:?}");
+        assert!(!in_comment(&ranges, at("/x/")), "{ranges:?}");
+
+        // 行尾注释与「块注释正文不吃 `*`」这两种，此前都被当成站点
+        let trailing = "x := 1 // 旧写法 @filter(js: \"a\") 已废弃\n";
+        let r = comment_ranges(trailing);
+        assert!(in_comment(
+            &r,
+            trailing.find("@filter").expect("含 @filter")
         ));
-        assert!(in_line_comment(
-            " * 说明 @filter(js:)",
-            at(" * 说明 @filter(js:)")
-        ));
-        assert!(!in_line_comment(
-            "foo @filter(js: \"1\")",
-            at("foo @filter(js: \"1\")")
-        ));
+        let block = "/*\n示例：\n@filter(js: \"/x/.test(a)\")\n*/\n";
+        let r = comment_ranges(block);
+        assert!(in_comment(&r, block.find("@filter").expect("含 @filter")));
+    }
+
+    #[test]
+    fn dynamic_detection_keeps_static_dollar_literals() {
+        let site = |js: &str| Site {
+            path: "x".into(),
+            line: 1,
+            js: js.into(),
+            sha: String::new(),
+        };
+        // 字面量里的 `$` 是金额/编码，不是占位
+        assert_eq!(site("item.code === '$100'").dynamic(), None);
+        assert_eq!(site("item.code === 'US$'").dynamic(), None);
+        assert_eq!(site("item.s.includes('$')").dynamic(), None);
+        // 真正的三种动态形态
+        assert_eq!(site("item.code === '${code}'").dynamic(), Some("${}"));
+        assert_eq!(site("item.code === '%s'").dynamic(), Some("%s"));
+        assert_eq!(site("item.code === $jsFilter").dynamic(), Some("$"));
+    }
+
+    #[test]
+    fn unique_keeps_location_and_sha_from_one_site() {
+        let scan = Scan {
+            sites: vec![
+                Site {
+                    path: "b.go".into(),
+                    line: 9,
+                    js: "same".into(),
+                    sha: "SHAB".into(),
+                },
+                Site {
+                    path: "a.go".into(),
+                    line: 1,
+                    js: "same".into(),
+                    sha: "SHAA".into(),
+                },
+            ],
+            failures: Vec::new(),
+        };
+        let unique = scan.unique();
+        assert_eq!(unique.len(), 1);
+        assert_eq!(
+            (
+                unique[0].path.as_str(),
+                unique[0].line,
+                unique[0].sha.as_str()
+            ),
+            ("a.go", 1, "SHAA"),
+            "代表站点整条替换，位置与 sha 必须同源"
+        );
+    }
+
+    #[test]
+    fn scan_skips_comments_and_reports_bad_utf8() {
+        let dir = std::env::temp_dir().join(format!("xcheck-core-scan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("建临时目录");
+        fs::write(
+            dir.join("a.go"),
+            "var x = 1 // 旧写法 @filter(js: \"item.a === 1\") 已废弃\n",
+        )
+        .expect("写 go");
+        fs::write(
+            dir.join("b.graphql"),
+            "/*\n示例：\n@filter(js: \"/x/.test(item.a)\")\n*/\n",
+        )
+        .expect("写注释");
+        fs::write(
+            dir.join("c.graphql"),
+            "type Q {\n  a: Int @filter(js: \"item.a === 1\")\n}\n",
+        )
+        .expect("写 schema");
+        fs::write(dir.join("d.graphql"), [0xffu8, 0xfe, b'a']).expect("写坏编码");
+
+        let scan = scan(&dir);
+        assert_eq!(
+            scan.sites.len(),
+            1,
+            "注释里的示例不是站点：{:?}",
+            scan.sites
+        );
+        assert!(scan.sites[0].path.ends_with("c.graphql"));
+        assert_eq!(scan.failures.len(), 1, "{:?}", scan.failures);
+        assert!(scan.failures[0].path.ends_with("d.graphql"));
+        assert!(
+            scan.failures[0].reason.contains("UTF-8"),
+            "{:?}",
+            scan.failures
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

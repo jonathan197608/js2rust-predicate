@@ -101,12 +101,18 @@ pub fn report_excluding(root: &Path, manifest: Option<&Path>, excludes: &[String
         unique.len()
     );
 
-    let mut refused = Vec::new();
+    // 两类错误的处置不同，但**都必须失败**：`Unsupported` 是上游还没补的语法，
+    // `Syntax`/`Limit`/`Type` 是 `@filter` 里的 js 自己写错。只拦前者等于放一条
+    // 运行期必然编不过、永远求不出值的文本进清单——门禁盖章通过，影子列恒为「不可用」。
+    let mut refused: Vec<(&Site, String)> = Vec::new();
     for site in &unique {
-        if let Err(err) = js2rust_predicate::compile(&site.js)
-            && err.kind() == ErrorKind::Unsupported
-        {
-            refused.push((site, err.to_string()));
+        if let Err(err) = js2rust_predicate::compile(&site.js) {
+            let hint = if err.kind() == ErrorKind::Unsupported {
+                "上游待补语法"
+            } else {
+                "源码写错"
+            };
+            refused.push((site, format!("[{hint}] {err}")));
         }
     }
     ok &= check("编译", refused.is_empty(), || {

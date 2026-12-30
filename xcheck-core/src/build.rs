@@ -170,19 +170,47 @@ impl Options {
             ));
         }
 
+        // 动态文本进清单 = 一条运行期永远拼不出来的文本，影子列恒为「不可用」。
+        // `report` 拦它，build.rs 这条路径同样要拦：否则本地 `cargo build` 会静默
+        // 把它写进 `OUT_DIR`，只有 CI 那一步才知道，正是「门禁静默失效」。
+        let dynamic: Vec<&scan::Site> = scanned
+            .sites
+            .iter()
+            .filter(|site| site.dynamic().is_some())
+            .collect();
+        if !dynamic.is_empty() {
+            let mut detail = String::new();
+            for site in dynamic.iter().take(10) {
+                detail.push_str(&format!(
+                    "  {} 含 {}\n",
+                    site.location(),
+                    site.dynamic().unwrap_or("?")
+                ));
+            }
+            return Err(format!(
+                "{} 个站点仍是动态文本（运行期拼接的谓词不能进清单，值应走 `params`）：\n{detail}",
+                dynamic.len()
+            ));
+        }
+
         let unique = scanned.unique();
         if self.compile_check {
+            // 两类错误都要失败：`Unsupported` 是上游待补语法，其余是 js 自己写错。
             let mut refused = Vec::new();
             for site in &unique {
-                if let Err(err) = js2rust_predicate::compile(&site.js)
-                    && err.kind() == ErrorKind::Unsupported
-                {
-                    refused.push(format!("  {}  {err}", site.location()));
+                if let Err(err) = js2rust_predicate::compile(&site.js) {
+                    let hint = if err.kind() == ErrorKind::Unsupported {
+                        "上游待补语法"
+                    } else {
+                        "源码写错"
+                    };
+                    refused.push(format!("  {hint}：{}  {err}", site.location()));
                 }
             }
             if !refused.is_empty() {
                 return Err(format!(
-                    "{} 条唯一文本当前编译器不支持（先在上游补齐语法并发版，再升级本目录）：\n{}",
+                    "{} 条唯一文本编译不通过（`Unsupported` 先在上游补齐语法并发版；\
+                     `Syntax`/`Limit` 先改 @filter 里的 js）：\n{}",
                     refused.len(),
                     refused.join("\n")
                 ));
@@ -305,6 +333,47 @@ mod tests {
             .run()
             .expect_err("动态文本必须失败");
         assert!(err.contains("bad.graphql"), "错误要带位置：{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dynamic_text_fails_before_writing_the_manifest() {
+        let dir = std::env::temp_dir().join(format!("xcheck-core-dyn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("建临时目录");
+        fs::write(
+            dir.join("dyn.graphql"),
+            "type Q {\n  a: Int @filter(js: \"item.a === '${x}'\")\n}\n",
+        )
+        .expect("写 schema");
+        let out = dir.join("out.txt");
+
+        let err = Options::at(&dir, &out)
+            .run()
+            .expect_err("动态文本必须让构建失败");
+        assert!(err.contains("动态文本"), "{err}");
+        assert!(err.contains("dyn.graphql"), "错误要带位置：{err}");
+        assert!(!out.exists(), "失败时不得落盘");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn syntax_error_is_not_mistaken_for_unsupported() {
+        // `item.a ===` 是源码写错（Syntax），此前被当成「上游待补语法」放过
+        let dir = std::env::temp_dir().join(format!("xcheck-core-syn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("建临时目录");
+        fs::write(
+            dir.join("syn.graphql"),
+            "type Q {\n  a: Int @filter(js: \"item.a ===\")\n}\n",
+        )
+        .expect("写 schema");
+
+        let err = Options::at(&dir, dir.join("out.txt"))
+            .run()
+            .expect_err("语法错误必须让构建失败");
+        assert!(err.contains("源码写错"), "{err}");
+        assert!(err.contains("syn.graphql"), "错误要带位置：{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -2,6 +2,53 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [Unreleased]
+
+> 本段改动尚未定版：代码在审阅收敛中，版本号不动，合并与发版由维护者确认后执行。
+
+### Changed（crates.io 展示层全英文）
+
+- **三个 README 全部改为英文**：`README.md` 删掉后半段中文正文（英文段与
+  `English | 中文` 跳转一并去掉，`docs/zh-CN/` 的指向改成「仓库内文档、不进发布包」）；
+  `xcheck-core/README.md`、`xcheck/README.md` 由中文整篇重写为英文。crate 的
+  `description` 本来就是英文，未动。
+- **源码里的中文注释按原样保留**：`src/*.rs`（根包）的 doc 注释仍是 0.1.21 起的英文版，
+  `xcheck-core/`、`xcheck/` 的源码注释与 `docs/zh-CN/` 中文原文不动；crates.io 页面与
+  发布包不再出现中文正文。
+
+### Fixed（xcheck 门禁与扫描）
+
+- **门禁不再只拦 `Unsupported`**：`report` 的「编译」项与 `build.rs` 的 `compile_check`
+  此前只在 `err.kind() == Unsupported` 时失败，`Syntax`/`Limit` 被静默放过——
+  `@filter(js: "item.a ===")` 这类源码写错的站点会带着「门禁通过」进清单，运行期恒编不过，
+  影子列永远是「不可用」。现在**任何编译错误都失败**，文案按类别分开：`Unsupported`
+  → 上游待补语法；`Syntax`/`Limit`/`Type` → 改 `@filter` 里的 js。
+- **`build.rs` 生成清单前先拦动态文本**：`build::Options::run` 此前只做编译校验，
+  与 `report` 的「动态文本」项不对齐，本地 `cargo build` 会把运行期拼出来的文本静默写进
+  `OUT_DIR`。现在与 `report` 同一条判断，命中即 `Err` 且不落盘。
+- **裸 `$` 只在字符串字面量之外判动态**：`Site::dynamic()` 原来把任意 `$` 当占位，
+  `item.code === '$100'`、`item.s.includes('$')` 这类静态谓词会被误判成动态、
+  让 CI 变红。现在 `${` 与 `%s` 仍不分内外（`'${code}'`、`'%s'` 就是典型宿主拼串形态），
+  裸 `$` 只认字面量之外且后接标识符首字符的 `$name`（`$jsFilter`）。
+- **注释按区间精确跳过**：原来只看「该行到 `@filter` 之前的文本是否以 `//`、`*`、`/*`、`#`
+  开头」，行尾注释（`x := 1 // 旧写法 @filter(js: …)`）与块注释里不带 `*` 的正文都会被当成
+  真站点——一条文档注释就能把构建打红。现在先扫描出 `//`→行尾、`/*`→`*/`、行首 `#`→行尾
+  的注释区间（认引号，字符串里的 `//` 不算注释），命中区间内的 `@filter` 直接跳过。
+- **非 UTF-8 源文件记为失败**：原来 `read_to_string` 失败直接 `return`，等于漏扫——清单少
+  一条、门禁照常 OK。现在记一条 `Failure`（原因含「先转码或加入 --exclude」），让漏扫可见。
+- **`unique()` 代表站点整条替换**：同 js 文本命中更小路径时原来只改 `path`/`line`，
+  `sha` 仍是旧站点的片段哈希，位置与指纹不同源。现在整条 `Site` 替换。
+
+### 验证
+
+- 内网语料仓（`znpt_graphql`，`--exclude corpus`）：修复前后**站点 133 / 唯一文本 96
+  完全一致**，解析、动态文本、编译三项门禁全绿——收紧都是「该拦的才拦」，没有改变既有
+  消费方的清单文本（头行 `crate=` 随版本号换代属预期）。
+- 新增单测：注释区间（行尾/块注释/行首 `#`/字符串内 `//`）、`$` 字面量、`unique()` 同源、
+  非 UTF-8 失败、`build::run` 的动态文本与 `Syntax` 两条失败路径。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --exclude audit -D warnings`、
+  `cargo test --workspace --exclude audit`（255 个测试）全绿。
+
 ## [0.1.23] - 2026-12-21
 
 ### Fixed
