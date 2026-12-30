@@ -338,10 +338,8 @@ mod tests {
                 name = Some(rest.trim_end_matches('"'));
                 continue;
             }
-            if let Some(rest) = line.strip_prefix("version = \"") {
-                if name == Some(want) {
-                    return Some(rest.trim_end_matches('"').to_string());
-                }
+            if let Some(rest) = line.strip_prefix("version = \"") && name == Some(want) {
+                return Some(rest.trim_end_matches('"').to_string());
             }
         }
         None
