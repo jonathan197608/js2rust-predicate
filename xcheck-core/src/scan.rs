@@ -219,6 +219,10 @@ fn collect_seen(
 }
 
 /// 目录名或相对路径命中排除项即跳过。
+///
+/// 两处归一，都是「写对了但没生效」的常见形态：`corpus/`（带尾部分隔符）与
+/// 绝对路径（`--exclude D:\repo\corpus`）。此前一律按字面比对，静默放过——
+/// 排除项不生效意味着被排除的树会被一起扫描与判红，而调用方以为自己已经排掉了。
 fn excluded(root: &Path, path: &Path, excludes: &[String]) -> bool {
     if excludes.is_empty() {
         return false;
@@ -229,9 +233,24 @@ fn excluded(root: &Path, path: &Path, excludes: &[String]) -> bool {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/");
-    excludes
-        .iter()
-        .any(|pattern| pattern == name.as_ref() || pattern == &rel)
+    excludes.iter().any(|pattern| {
+        let pattern = normalized_exclude(root, pattern);
+        pattern == name.as_ref() || pattern == rel
+    })
+}
+
+/// 排除项归一：去掉尾部的 `/`、`\`；绝对路径转成相对 root 的 `/` 分隔形式。
+fn normalized_exclude(root: &Path, pattern: &str) -> String {
+    let trimmed = pattern.trim_end_matches(['/', '\\']);
+    let candidate = Path::new(if trimmed.is_empty() { pattern } else { trimmed });
+    if candidate.is_absolute() {
+        return candidate
+            .strip_prefix(root)
+            .unwrap_or(candidate)
+            .to_string_lossy()
+            .replace('\\', "/");
+    }
+    trimmed.replace('\\', "/")
 }
 
 fn scan_file(root: &Path, path: &Path, out: &mut Scan) {
@@ -815,6 +834,47 @@ mod tests {
         let manifest_lf = crate::manifest_text(&[s_lf]);
         let manifest_crlf = crate::manifest_text(&[s_crlf]);
         assert_eq!(manifest_lf, manifest_crlf, "整份清单也要一致");
+    }
+
+    #[test]
+    fn excludes_accept_trailing_separator_and_absolute_path() {
+        // 「写对了但没生效」的两种常见形态：`corpus/` 与绝对路径
+        let dir = std::env::temp_dir().join(format!("xcheck-core-excl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let corpus = dir.join("corpus");
+        fs::create_dir_all(&corpus).expect("建目录");
+        let schema = "type Q {\n  a: Int @filter(js: \"item.a === 1\")\n}\n";
+        fs::write(dir.join("q.graphql"), schema).expect("写根下 schema");
+        fs::write(corpus.join("c.graphql"), schema).expect("写排除目录下 schema");
+
+        let count = |excludes: &[String]| scan_excluding(&dir, excludes).sites.len();
+        assert_eq!(count(&[]), 2, "不排除时两个站点都在");
+        for pattern in [
+            "corpus".to_string(),
+            "corpus/".to_string(),
+            "corpus\\".to_string(),
+            corpus.to_string_lossy().into_owned(),
+            format!("{}/", corpus.to_string_lossy()),
+        ] {
+            assert_eq!(
+                count(std::slice::from_ref(&pattern)),
+                1,
+                "排除项 {pattern:?} 必须生效"
+            );
+        }
+        // 相对路径（含子目录）同样按 `/` 归一后比对
+        let deep = dir.join("tools/vendored");
+        fs::create_dir_all(&deep).expect("建目录");
+        fs::write(deep.join("t.graphql"), schema).expect("写 schema");
+        assert_eq!(count(&[]), 3, "此时共三个站点");
+        assert_eq!(count(&["tools/vendored".to_string()]), 2, "相对路径排除");
+        assert_eq!(count(&["vendored/".to_string()]), 2, "目录名排除");
+        assert_eq!(
+            count(&["tools/vendored/".to_string()]),
+            2,
+            "相对路径带尾分隔符"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

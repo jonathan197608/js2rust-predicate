@@ -140,6 +140,12 @@ impl Options {
 
     /// 执行：声明监视 → 扫描 → 校验 → 渲染 → 写盘 → 注入指纹。
     pub fn run(&self) -> Result<Summary, String> {
+        // 与 CLI 同一条根因：根目录不可用（指错、指到文件、脚本变量为空）时扫出 0 站点，
+        // `gate` 是绿的，于是照常写出一份没有任何谓词的清单——消费方 `include_str!`
+        // 之后所有谓词变「未登记」，而构建是成功的。CLI 侧第七轮已判，库侧此前没判。
+        if let Some(problem) = crate::root_problem(&self.root) {
+            return Err(format!("扫描根目录不可用：{problem}"));
+        }
         let files = scan::source_files(&self.root, &self.excludes);
 
         for path in watch_paths(&self.root, &files) {
@@ -322,6 +328,24 @@ mod tests {
         assert!(err.contains("源码写错"), "{err}");
         assert!(err.contains("syn.graphql"), "错误要带位置：{err}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_root_is_an_error_not_an_empty_manifest() {
+        // 库侧的 `Options` 是公开 API：根目录指错时，此前会写出 140 字节的空清单并返回
+        // Ok——build.rs 只打一条 warning，构建成功、消费方所有谓词变「未登记」。
+        let missing =
+            std::env::temp_dir().join(format!("xcheck-core-noroot-{}", std::process::id()));
+        let out =
+            std::env::temp_dir().join(format!("xcheck-core-noroot-{}.txt", std::process::id()));
+        let _ = fs::remove_file(&out);
+
+        let err = Options::at(&missing, &out)
+            .run()
+            .expect_err("根目录不可用必须失败");
+        assert!(err.contains("根目录"), "{err}");
+        assert!(err.contains(&*missing.to_string_lossy()), "{err}");
+        assert!(!out.exists(), "失败时不得写出空清单");
     }
 
     #[test]
