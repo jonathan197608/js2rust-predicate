@@ -90,19 +90,19 @@ bump therefore refreshes the header automatically.
 ## Determinism
 
 Byte-order sorting, `/`-normalized paths, LF line endings, no timestamps, host names or
-absolute paths. The same tree must produce the same bytes on three different machines; spot
-check the sha once across platforms and let the write-before-compare in `build.rs` cover the
-rest.
+absolute paths. Source line endings are normalized (`\r\n` / `\r` → `\n`) **before** the snippet
+hash, so a CRLF checkout and an LF checkout of the same tree produce the same bytes; spot check
+the sha once across platforms and let the write-before-compare in `build.rs` cover the rest.
 
 ## Relation to the CLI
 
 The CLI keeps only argument parsing and exit codes:
 
 ```text
-cargo xcheck sites    [--root <dir>] [--exclude <dir>]...   list sites
-cargo xcheck manifest [--root <dir>] [--out <file>]         generate / refresh (defaults to target/)
-cargo xcheck report   [--manifest <file>] [--root <dir>]    gates (without --manifest the manifest item is skipped)
-cargo xcheck version                                        tool and compiler versions
+cargo xcheck sites    [--root <dir>] [--exclude <dir>]...              list sites
+cargo xcheck manifest [--root <dir>] [--exclude <dir>]... [--out <file>]  generate / refresh (defaults to target/)
+cargo xcheck report   [--root <dir>] [--exclude <dir>]... [--manifest <file>]  gates (without --manifest the manifest item is skipped)
+cargo xcheck version                                                  tool and compiler versions
 ```
 
 [`build::emit()`]: https://docs.rs/xcheck-core/latest/xcheck_core/build/fn.emit.html

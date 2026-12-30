@@ -15,6 +15,10 @@
 - **源码里的中文注释按原样保留**：`src/*.rs`（根包）的 doc 注释仍是 0.1.21 起的英文版，
   `xcheck-core/`、`xcheck/` 的源码注释与 `docs/zh-CN/` 中文原文不动；crates.io 页面与
   发布包不再出现中文正文。
+- **README 里两处被前几轮改动写旧的说明（第十二轮审阅）**：`xcheck-core/README.md` 的
+  Determinism 段还写着「同一棵树在三台机器上必须同字节」（第九轮之前对 CRLF 检出不成立），
+  现改成「片段指纹先归一行尾再算」；同文件末尾的 CLI 用法行漏了 `--exclude`，`manifest`
+  与 `report` 两行补齐，与实际白名单一致。
 
 ### Added（第六轮审阅：`PARSER` 与锁文件对齐）
 
@@ -29,6 +33,17 @@
 
 ### Fixed（xcheck 门禁与扫描）
 
+- **`build::Options` 侧也判根目录（第十一轮审阅）**：第七轮只把「根目录不可用」堵在 CLI 上，
+  库侧 `build::Options::run` 没堵——`o.root("src/gql")` 写成不存在的目录时，扫描出 0 站点、
+  三门全绿、照常把 140 字节空清单写进 `OUT_DIR` 并返回 `Ok`，build script 只打一条
+  `cargo:warning`，构建成功而消费方所有谓词变「未登记」。现在 `run()` 开头先
+  `root_problem(&self.root)`，不可用即 `Err("扫描根目录不可用：…")`，build script 直接 panic，
+  与 CLI 的 `sites`/`manifest` 口径一致。注意「目录可用但没有站点」仍是 warning + 空清单
+  （消费方本来就可能一条谓词都没有），不是错误。
+- **`--exclude` 归一化尾分隔符与绝对路径（第十一轮审阅）**：排除项此前按字面比对，
+  `--exclude corpus/`（带尾分隔符）与 `--exclude D:\repo\corpus`（绝对路径）都不命中，
+  静默放过——排除写错等于没排除。现在先去掉尾部的 `/`、`\`，绝对路径再 `strip_prefix(root)`
+  转成 `/` 分隔的仓库相对路径，然后与目录名/相对路径比对。
 - **片段指纹与行尾解绑（第九轮审阅）**：`Site::sha` 取的是源码片段（`@filter(` 到配对的
   `)`）的 sha256，片段里带换行，于是同一份内容在 CRLF 与 LF 两种检出下算出不同值——
   清单正文与首行 `sha256=` 跟着不同，`report --manifest` 在跨平台检出的树上假红，
