@@ -16,6 +16,17 @@
   `xcheck-core/`、`xcheck/` 的源码注释与 `docs/zh-CN/` 中文原文不动；crates.io 页面与
   发布包不再出现中文正文。
 
+### Added（第六轮审阅：`PARSER` 与锁文件对齐）
+
+- **`PARSER` 是手写常量，加一条读锁文件的断言**：清单头行的 `parser=async-graphql-parser-7.2.1`
+  和 `version()` 的输出都取自这个常量；依赖升到 7.2.2 而常量没跟，头行就开始撒谎，跨版本
+  清单的字节也对不上，而此前没有任何测试会红。现在 `parser_constant_matches_lockfile` 从
+  工作区 `Cargo.lock` 的 `[[package]]` 块取出真实版本再比对，发布包里没有锁文件时跳过；
+  `locked_version_reads_package_blocks` 单测覆盖同前缀包（`-derive`）、CRLF 与查不到三种情形。
+- 不做（维护者 2026-12-30 决定）：**不校验谓词引用的 `item.<字段>` 是否在同一条 query 的
+  选择集里**。语料里既有嵌套选择集、也有 `@to_flat` 扁平投影，谓词表达式本身足够简单，
+  不为此引入投影机制。
+
 ### Fixed（xcheck 门禁与扫描）
 
 - **目录联接/软链自环只走一次（第三轮审阅）**：目录遍历此前既没有「已访问」概念，也不管

@@ -302,6 +302,83 @@ mod tests {
         );
     }
 
+    /// 从 `Cargo.lock` 正文里取某个包的版本（`[[package]]` 块内的 `name` / `version`）。
+    ///
+    /// 只在测试里用：`PARSER` 是手写常量，它的唯一真相在锁文件里。
+    fn locked_version(lock: &str, want: &str) -> Option<String> {
+        let mut name: Option<&str> = None;
+        for line in lock.lines() {
+            let line = line.trim();
+            if line == "[[package]]" {
+                name = None;
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("name = \"") {
+                name = Some(rest.trim_end_matches('"'));
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("version = \"") {
+                if name == Some(want) {
+                    return Some(rest.trim_end_matches('"').to_string());
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn locked_version_reads_package_blocks() {
+        let lock = "\
+version = 4
+
+[[package]]
+name = \"async-graphql-parser-derive\"
+version = \"9.9.9\"
+
+[[package]]
+name = \"async-graphql-parser\"
+version = \"7.2.1\"
+dependencies = [\"x\"]
+";
+        assert_eq!(
+            locked_version(lock, "async-graphql-parser").as_deref(),
+            Some("7.2.1"),
+            "不能把同前缀的 derive 包当成主体"
+        );
+        assert_eq!(locked_version(lock, "nope"), None);
+        // 行尾带 CR 的锁文件（Windows 检出）也要能读
+        let crlf = lock.replace('\n', "\r\n");
+        assert_eq!(
+            locked_version(&crlf, "async-graphql-parser").as_deref(),
+            Some("7.2.1")
+        );
+    }
+
+    #[test]
+    fn parser_constant_matches_lockfile() {
+        // 头行 `parser=async-graphql-parser-7.2.1` 是手抄的；依赖一升级，头行就撒谎，
+        // 跨版本清单的字节也对不上。真相在锁文件里，这里读出来对一遍。
+        let Some(workspace) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() else {
+            return;
+        };
+        let lock = workspace.join("Cargo.lock");
+        let Ok(text) = fs::read_to_string(&lock) else {
+            // 发布包（cargo package / docs.rs）里没有工作区锁文件，跳过
+            return;
+        };
+        match locked_version(&text, "async-graphql-parser") {
+            Some(version) => assert_eq!(
+                PARSER,
+                format!("async-graphql-parser-{version}"),
+                "PARSER 是手写常量，依赖升级后必须同步"
+            ),
+            None => panic!(
+                "工作区锁文件里找不到 async-graphql-parser：{}",
+                lock.display()
+            ),
+        }
+    }
+
     /// 建一个临时目录，写一份 `q.graphql`，扫出来交给门。
     fn gate_on(name: &str, schema: &str) -> (Result<Vec<Site>, String>, Scan) {
         let dir =
