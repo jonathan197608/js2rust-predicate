@@ -4,7 +4,7 @@
 //! 与消费方运行期同一个版本、同一条解码路径，块字符串缩进与转义不会两边不一致。
 //! 本模块只负责“找到指令”和“备好可解析的片段”，不做字符串解码。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -161,17 +161,52 @@ pub fn scan_files(root: &Path, files: &[PathBuf]) -> Scan {
 }
 
 fn collect(root: &Path, dir: &Path, excludes: &[String], out: &mut Vec<PathBuf>) {
+    collect_seen(root, dir, excludes, out, &mut HashSet::new());
+}
+
+/// `seen` 里放的是**规范化后的物理目录**：`junction`/软链自环只走一遍。
+///
+/// 没有这道闸时 `mklink /J a a\self` 这种自环会把同一个文件扫出几十上百条
+/// （Windows 撞 MAX_PATH 约 64 层、Linux 撞 4096 层才停），站点计数虚增、
+/// 清单里出现一串越来越深的同源路径；指到父目录或盘根的联接更会扫到仓库外。
+///
+/// 同一目录的多个别名（`sub` 与 `link -> sub`）也只会走一次，所以顺序必须确定：
+/// 目录内先按「不是软链」再按名字排，真实目录优先被访问，清单里的路径才不随
+/// `read_dir` 的 OS 顺序漂移。
+fn collect_seen(
+    root: &Path,
+    dir: &Path,
+    excludes: &[String],
+    out: &mut Vec<PathBuf>,
+    seen: &mut HashSet<PathBuf>,
+) {
+    let Ok(real) = fs::canonicalize(dir) else {
+        return;
+    };
+    if !seen.insert(real) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
+    let mut entries: Vec<(bool, std::ffi::OsString, fs::DirEntry)> = entries
+        .flatten()
+        .map(|e| {
+            let link = e.file_type().map(|t| t.is_symlink()).unwrap_or(true);
+            (link, e.file_name(), e)
+        })
+        .collect();
+    // 软链排在同名真实目录之后：真实目录先占位，别名随后被 `seen` 挡掉。
+    // 软链标记与文件名各算一次再排序：比较函数里反复 `file_type()` 是多余的系统调用。
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, _, entry) in entries {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
             if SKIP_DIRS.contains(&name.as_str()) || excluded(root, &path, excludes) {
                 continue;
             }
-            collect(root, &path, excludes, out);
+            collect_seen(root, &path, excludes, out, seen);
         } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
             && EXTS.contains(&ext)
         {
@@ -736,6 +771,35 @@ mod tests {
         assert_eq!(site("item.code === '${code}'").dynamic(), Some("${}"));
         assert_eq!(site("item.code === '%s'").dynamic(), Some("%s"));
         assert_eq!(site("item.code === $jsFilter").dynamic(), Some("$"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_cycle_and_alias_are_walked_once() {
+        let dir = std::env::temp_dir().join(format!("xcheck-core-cycle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("a")).expect("建目录");
+        fs::write(
+            dir.join("a/q.graphql"),
+            "type Q {\n  a: Int @filter(js: \"item.a === 1\")\n}\n",
+        )
+        .expect("写文件");
+        // 自环：a/self -> 仓库根；别名：a/link -> a
+        std::os::unix::fs::symlink(&dir, dir.join("a/self")).expect("建自环");
+        std::os::unix::fs::symlink(dir.join("a"), dir.join("a/link")).expect("建别名");
+
+        let files = source_files(&dir, &[]);
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(files[0].ends_with("a/q.graphql"), "{files:?}");
+        let scan = scan(&dir);
+        assert_eq!(
+            scan.sites.len(),
+            1,
+            "同一物理目录只能走一次：{:?}",
+            scan.sites.iter().map(|s| &s.path).collect::<Vec<_>>()
+        );
+        assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
