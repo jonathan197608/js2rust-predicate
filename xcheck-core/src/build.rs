@@ -154,6 +154,12 @@ impl Options {
                 println!("cargo:rerun-if-changed={}", path.display());
             }
         }
+        // 产物本身也盯上：`$OUT_DIR` 里的清单被外部清掉（磁盘清理、缓存恢复、
+        // 只删 out 目录）时，cargo 的脚本指纹仍然「新鲜」，不会重跑——于是
+        // `include_str!` 每轮都报「找不到文件」，只能 `cargo clean` 才恢复。
+        // 声明后 cargo 发现产物缺失就重跑脚本，自愈。写入发生在本次运行的
+        // 指纹快照之前，且内容不变不落盘，因此不会自激成每轮重跑。
+        println!("cargo:rerun-if-changed={}", self.out.display());
 
         let scanned = scan::scan_files(&self.root, &files);
         if !scanned.failures.is_empty() {

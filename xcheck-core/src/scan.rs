@@ -284,6 +284,16 @@ fn scan_file(root: &Path, path: &Path, out: &mut Scan) {
             continue;
         }
         match decode(snippet) {
+            Ok(Some(js)) if js.contains(crate::SEP) => out.failures.push(Failure {
+                path: rel.clone(),
+                line,
+                // 清单正文是 `<js>\x1e<location>\x1e<sha>\x1e` 的三元组流，消费方按
+                // `\x1e` 切段。一条含 `\u001E` 的 js 会让其后所有三元组整体错位，
+                // 运行期查表一律落空、影子门禁整批静默失效——比直接红更贵。
+                // GraphQL 的 `\u001E` 转义与 Go 宿主串里的同名转义都能写出来，故在此判死。
+                reason: "js 文本含记录分隔符 U+001E，会切开清单三元组（请改用其它字符）"
+                    .to_string(),
+            }),
             Ok(Some(js)) => out.sites.push(Site {
                 path: rel.clone(),
                 line,
@@ -868,6 +878,38 @@ mod tests {
         assert!(scan.failures[0].path.ends_with("d.graphql"));
         assert!(
             scan.failures[0].reason.contains("UTF-8"),
+            "{:?}",
+            scan.failures
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_separator_in_js_is_a_hard_failure() {
+        // 清单正文按 `\x1e` 切三元组，含分隔符的 js 会把其后所有记录挤错位：
+        // 运行期查表落空、影子门禁整批静默失效。GraphQL 的 `\u001E` 转义就能写出来，
+        // 所以必须在扫描期红，而不是把一条坏清单写进 OUT_DIR。
+        let dir = std::env::temp_dir().join(format!("xcheck-core-sep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("建临时目录");
+        fs::write(
+            dir.join("sep.graphql"),
+            "type Q {\n  a: Int @filter(js: \"item.a === '\\u001e'\")\n  b: Int @filter(js: \"item.b === 2\")\n}\n",
+        )
+        .expect("写 schema");
+
+        let scan = scan(&dir);
+        assert_eq!(
+            scan.sites.len(),
+            1,
+            "只有干净的那条进站点：{:?}",
+            scan.sites
+        );
+        assert!(scan.sites[0].js.contains("item.b"), "{:?}", scan.sites);
+        assert_eq!(scan.failures.len(), 1, "{:?}", scan.failures);
+        assert_eq!(scan.failures[0].line, 2, "{:?}", scan.failures);
+        assert!(
+            scan.failures[0].reason.contains("U+001E"),
             "{:?}",
             scan.failures
         );
