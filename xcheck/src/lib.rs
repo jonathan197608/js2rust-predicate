@@ -5,5 +5,5 @@
 
 pub use xcheck_core::{
     PARSER, Refusal, SEP, Scan, Site, compile_refusals, dynamic_sites, gate, manifest_text, report,
-    report_excluding, scan, version,
+    report_excluding, root_problem, scan, version,
 };

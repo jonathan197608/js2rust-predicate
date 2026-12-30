@@ -175,9 +175,26 @@ pub fn report(root: &Path, manifest: Option<&Path>) -> bool {
     report_excluding(root, manifest, &[])
 }
 
+/// 根目录不可用时的说明（不存在、或不是目录）。
+///
+/// 扫描到 0 个站点时三道门全绿——路径打错一个字母和「这个仓库真的没有谓词」在输出上
+/// 一模一样，而前者会让 CI 在最该拦的地方放行。`--root` 由调用方传入（脚本里是变量），
+/// 打错、为空、指向文件都是现实里会发生的。
+pub fn root_problem(root: &Path) -> Option<String> {
+    match fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => None,
+        Ok(_) => Some(format!("{} 不是目录", root.display())),
+        Err(err) => Some(format!("{} 不可访问：{err}", root.display())),
+    }
+}
+
 /// 同 [`report`]，额外的目录排除项（如 vendored 工具目录）。
 pub fn report_excluding(root: &Path, manifest: Option<&Path>, excludes: &[String]) -> bool {
     println!("       版本 {}", version());
+    if let Some(problem) = root_problem(root) {
+        println!("[FAIL] 根目录：{problem}");
+        return false;
+    }
     let scan = scan::scan_excluding(root, excludes);
     let unique = scan.unique();
     let mut ok = true;
@@ -203,6 +220,10 @@ pub fn report_excluding(root: &Path, manifest: Option<&Path>, excludes: &[String
         scan.sites.len(),
         unique.len()
     );
+    if scan.sites.is_empty() {
+        // 不是失败（仓库可以真的还没写谓词），但路径与排除项配错时也是这个形状，必须提一句
+        println!("[WARN] 扫到 0 个站点：确认 --root 与 --exclude 是否指对地方");
+    }
 
     // 与 `gate` 同一批判断：`Unsupported` 是契约外的语法（这条 js 要么改写成受支持的
     // 写法，要么等上游扩容后升级版本），`Syntax`/`Limit`/`Type` 是 `@filter` 里的 js
@@ -389,6 +410,30 @@ dependencies = [\"x\"]
         let scan = scan::scan(&dir);
         let _ = fs::remove_dir_all(&dir);
         (gate(&scan, true), scan)
+    }
+
+    #[test]
+    fn root_problem_distinguishes_bad_root_from_empty_tree() {
+        // 路径打错和「真的没有谓词」在扫描结果上一模一样（0 站点），必须能分辨
+        let missing =
+            std::env::temp_dir().join(format!("xcheck-core-missing-{}", std::process::id()));
+        assert!(root_problem(&missing).is_some(), "不存在的目录要报出来");
+
+        let dir = std::env::temp_dir().join(format!("xcheck-core-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("建临时目录");
+        assert_eq!(root_problem(&dir), None, "存在的目录不算问题");
+
+        let file = dir.join("a.txt");
+        fs::write(&file, b"").expect("写文件");
+        assert!(root_problem(&file).is_some(), "指向文件要报出来");
+        let _ = fs::remove_dir_all(&dir);
+
+        // 三道路径都据此变红：report 直接 false；CLI 的 sites / manifest 由 dummy 检查
+        assert!(
+            !report_excluding(&missing, None, &[]),
+            "根目录不可用不能算通过"
+        );
     }
 
     #[test]

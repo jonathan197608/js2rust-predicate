@@ -87,6 +87,10 @@ fn usage() {
 }
 
 fn sites(root: &std::path::Path, excludes: &[String]) -> ExitCode {
+    if let Some(problem) = cargo_xcheck::root_problem(root) {
+        eprintln!("根目录：{problem}");
+        return ExitCode::from(1);
+    }
     let scan = scan_excluding(root, excludes);
     for site in &scan.sites {
         let flag = match site.dynamic() {
@@ -115,6 +119,12 @@ fn sites(root: &std::path::Path, excludes: &[String]) -> ExitCode {
 }
 
 fn manifest(root: &std::path::Path, target: Option<PathBuf>, excludes: &[String]) -> ExitCode {
+    // 路径打错时扫出 0 站点，`gate` 会是绿的——那会写出一份没有任何谓词的清单，
+    // 消费方 inlined 后所有谓词变成「未登记」。先判根目录。
+    if let Some(problem) = cargo_xcheck::root_problem(root) {
+        eprintln!("根目录：{problem}");
+        return ExitCode::from(1);
+    }
     let scan = scan_excluding(root, excludes);
     let path = target.unwrap_or_else(|| root.join(DEFAULT_MANIFEST));
     // 与 `report`、`build.rs` 同一道门：解析失败 / 动态文本 / 编译不通过一律拒写。
