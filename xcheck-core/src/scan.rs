@@ -4,6 +4,7 @@
 //! 与消费方运行期同一个版本、同一条解码路径，块字符串缩进与转义不会两边不一致。
 //! 本模块只负责“找到指令”和“备好可解析的片段”，不做字符串解码。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -99,22 +100,31 @@ pub struct Scan {
 
 impl Scan {
     /// 按 js 文本去重；同文本取字典序最小的站点作代表。
+    ///
+    /// 先用 `HashMap` 把文本映射到槽位（`O(1)` 查找），再按文本排序输出——
+    /// 原来对 `out` 线性扫描找同文本是 `O(n²)`，一万个站点起就能感到慢；
+    /// 输出顺序仍只由 `sort_by(js)` 决定，与站点扫描顺序无关，清单可复现。
     pub fn unique(&self) -> Vec<Site> {
-        let mut out: Vec<Site> = Vec::new();
+        let mut slots: Vec<Site> = Vec::with_capacity(self.sites.len());
+        let mut index: HashMap<&str, usize> = HashMap::with_capacity(self.sites.len());
         for site in &self.sites {
-            match out.iter_mut().find(|seen| seen.js == site.js) {
-                Some(seen) => {
+            match index.get(site.js.as_str()).copied() {
+                Some(i) => {
+                    let seen = &mut slots[i];
                     if site.path < seen.path || (site.path == seen.path && site.line < seen.line) {
                         // 整条替换：`sha` 是**该站点源码片段**的哈希，只换 path/line 会让
                         // 位置与指纹来自两个不同站点，拿 sha 回查那一行必然对不上。
                         *seen = site.clone();
                     }
                 }
-                None => out.push(site.clone()),
+                None => {
+                    index.insert(site.js.as_str(), slots.len());
+                    slots.push(site.clone());
+                }
             }
         }
-        out.sort_by(|a, b| a.js.cmp(&b.js));
-        out
+        slots.sort_by(|a, b| a.js.cmp(&b.js));
+        slots
     }
 }
 
@@ -798,6 +808,52 @@ mod tests {
             scan.failures
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_matches_the_naive_scan_on_a_large_set() {
+        // 3000 站点、250 种文本、路径与行号交错重复：哈希去重必须与原来
+        // 「线性扫描找同文本」逐字段一致（代表站点 = 该文本的字典序最小位置）。
+        let mut sites = Vec::new();
+        for i in 0..3000usize {
+            sites.push(Site {
+                path: format!("d{}/f{}.graphql", i % 7, i % 37),
+                line: i % 11 + 1,
+                js: format!("item.a === {}", i % 250),
+                sha: format!("{i:064}"),
+            });
+        }
+        let scan = Scan {
+            sites,
+            failures: Vec::new(),
+        };
+        let fast = scan.unique();
+        let naive = naive_unique(&scan.sites);
+        assert_eq!(fast.len(), naive.len());
+        assert_eq!(fast.len(), 250);
+        for (a, b) in fast.iter().zip(naive.iter()) {
+            assert_eq!(
+                (&a.js, &a.path, a.line, &a.sha),
+                (&b.js, &b.path, b.line, &b.sha)
+            );
+        }
+    }
+
+    /// 改造前的 `O(n²)` 实现，只作对照基准。
+    fn naive_unique(sites: &[Site]) -> Vec<Site> {
+        let mut out: Vec<Site> = Vec::new();
+        for site in sites {
+            match out.iter_mut().find(|seen| seen.js == site.js) {
+                Some(seen) => {
+                    if site.path < seen.path || (site.path == seen.path && site.line < seen.line) {
+                        *seen = site.clone();
+                    }
+                }
+                None => out.push(site.clone()),
+            }
+        }
+        out.sort_by(|a, b| a.js.cmp(&b.js));
+        out
     }
 
     #[test]
