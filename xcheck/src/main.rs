@@ -116,15 +116,18 @@ fn sites(root: &std::path::Path, excludes: &[String]) -> ExitCode {
 
 fn manifest(root: &std::path::Path, target: Option<PathBuf>, excludes: &[String]) -> ExitCode {
     let scan = scan_excluding(root, excludes);
-    for failure in &scan.failures {
-        eprintln!("{}:{} {}", failure.path, failure.line, failure.reason);
-    }
-    if !scan.failures.is_empty() {
-        eprintln!("有站点解析失败，拒绝生成清单");
-        return ExitCode::from(1);
-    }
-    let unique = scan.unique();
     let path = target.unwrap_or_else(|| root.join(DEFAULT_MANIFEST));
+    // 与 `report`、`build.rs` 同一道门：解析失败 / 动态文本 / 编译不通过一律拒写。
+    // 这条路径此前只查解析失败，于是 `cargo xcheck manifest` 会把一条运行期永远拼不
+    // 出来的谓词写进清单，`report` 判红、`build.rs` 拒写，唯独造产物的这处在放行。
+    let unique = match cargo_xcheck::gate(&scan, true) {
+        Ok(unique) => unique,
+        Err(err) => {
+            eprintln!("{err}");
+            eprintln!("拒绝生成清单 {}", path.display());
+            return ExitCode::from(1);
+        }
+    };
     if let Some(parent) = path.parent()
         && let Err(err) = std::fs::create_dir_all(parent)
     {

@@ -28,8 +28,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use js2rust_predicate::ErrorKind;
-
 use crate::{manifest_text, scan, sha256};
 
 /// 生成的文件名（相对 `OUT_DIR`）。
@@ -161,67 +159,10 @@ impl Options {
         // 指纹快照之前，且内容不变不落盘，因此不会自激成每轮重跑。
         println!("cargo:rerun-if-changed={}", self.out.display());
 
+        // 扫描后的三项判断（解析失败 / 动态文本 / 编译不通过）统一走 `gate`：
+        // 与 `report`、`cargo xcheck manifest` 同一份实现，不允许各自维护一套。
         let scanned = scan::scan_files(&self.root, &files);
-        if !scanned.failures.is_empty() {
-            let mut detail = String::new();
-            for failure in &scanned.failures {
-                detail.push_str(&format!(
-                    "  {}:{} {}\n",
-                    failure.path, failure.line, failure.reason
-                ));
-            }
-            return Err(format!(
-                "{} 个站点的 `js` 文本解析失败（先修源码，禁止绕过）：\n{detail}",
-                scanned.failures.len()
-            ));
-        }
-
-        // 动态文本进清单 = 一条运行期永远拼不出来的文本，影子列恒为「不可用」。
-        // `report` 拦它，build.rs 这条路径同样要拦：否则本地 `cargo build` 会静默
-        // 把它写进 `OUT_DIR`，只有 CI 那一步才知道，正是「门禁静默失效」。
-        let dynamic: Vec<&scan::Site> = scanned
-            .sites
-            .iter()
-            .filter(|site| site.dynamic().is_some())
-            .collect();
-        if !dynamic.is_empty() {
-            let mut detail = String::new();
-            for site in dynamic.iter().take(10) {
-                detail.push_str(&format!(
-                    "  {} 含 {}\n",
-                    site.location(),
-                    site.dynamic().unwrap_or("?")
-                ));
-            }
-            return Err(format!(
-                "{} 个站点仍是动态文本（运行期拼接的谓词不能进清单，值应走 `params`）：\n{detail}",
-                dynamic.len()
-            ));
-        }
-
-        let unique = scanned.unique();
-        if self.compile_check {
-            // 两类错误都要失败：`Unsupported` 是契约外语法，其余是 js 自己写错。
-            let mut refused = Vec::new();
-            for site in &unique {
-                if let Err(err) = js2rust_predicate::compile(&site.js) {
-                    let hint = if err.kind() == ErrorKind::Unsupported {
-                        "契约外语法"
-                    } else {
-                        "源码写错"
-                    };
-                    refused.push(format!("  {hint}：{}  {err}", site.location()));
-                }
-            }
-            if !refused.is_empty() {
-                return Err(format!(
-                    "{} 条唯一文本编译不通过（`契约外语法` 改写成受支持的写法，或等上游扩容后\
-                     升级版本；`源码写错` 直接改 @filter 里的 js）：\n{}",
-                    refused.len(),
-                    refused.join("\n")
-                ));
-            }
-        }
+        let unique = crate::gate(&scanned, self.compile_check)?;
 
         let text = manifest_text(&unique);
         let digest = sha256::hex(text.as_bytes());

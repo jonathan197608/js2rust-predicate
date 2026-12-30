@@ -71,6 +71,17 @@
   `build::Options::run` 额外把清单自身声明为 `rerun-if-changed`：产物缺失即重跑脚本、
   当场补写。写入发生在本次运行的指纹快照之前、内容不变不落盘，因此不自激——连续 8 次
   无改动构建脚本不再重跑；代价是每次源码变更会多跑一轮脚本（语料仓约 0.44 s）。
+- **`cargo xcheck manifest` 补齐门禁（第五轮审阅）**：这条路径此前只查「解析失败」，于是
+  会照常把一条动态文本（`js: "item.code === '${code}'"`）写进清单并 exit 0——同一条谓词
+  `report` 判红、`build.rs` 拒写。运行期拼出来的文本永远进不了清单，写进去只是留一条恒
+  「不可用」的死条目。现在三条路径共用 `xcheck_core::gate`：解析失败 / 动态文本 /
+  编译不通过，任一命中即 `Err` 且**不落盘**。
+- **`manifest_body` 收回私有**：单写正文出去就是个坏清单——消费方先 `split_once('\n')`
+  扔掉首行、再按三元组切，缺首行的文件会被当成「正文为空」，所有谓词一起静默消失。
+  对外只给 `manifest_text`（首行 + 正文 + 正文指纹）。
+- **三处重复判断合并**：`report`、`build::Options::run`、`cargo xcheck manifest` 各写过一遍
+  「动态文本 + 编译不通过」的判断，正是它们分叉出了上面那个缺口。现在统一为
+  `dynamic_sites` / `compile_refusals` / `gate` 三个公共入口，`report` 只负责分项打印。
 
 ### 验证
 
@@ -90,7 +101,7 @@
 - **深度限制实测**：31 层通过、32 层 `Limit`；`(` 嵌套 100 万层也在解析期被截断，不存在
   爆栈路径。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --exclude audit -D warnings`、
-  `cargo test --workspace --exclude audit`（261 个测试）全绿。
+  `cargo test --workspace --exclude audit`（264 个测试）全绿。
 - **第四轮 build.rs 集成矩阵（12 个场景，真消费方 crate + `include_str!`）**：干净首建、
   无改动 ×2（脚本不再重跑）、改已有文件、新增文件、删除文件、含 `U+001E` 的谓词、改回正常、
   删 `OUT_DIR` 清单、删后再建、新增顶层目录——除「新增顶层目录」属已知盲区外，全部按预期
@@ -100,6 +111,15 @@
 - **已知盲区实测（按维护者决定不修，只量化）**：稳定态下新增一个**顶层**目录（内含真站点）
   不会触发重跑，清单保持旧值，直到某个已监视目录里再出现改动——这是 `watch_paths` 只盯
   「扫描到文件的顶层目录」的取舍成本。
+- **第五轮对照证据**：在**同一棵**语料树上分别跑改动前（`ab3890f` 的 worktree 二进制）与
+  改动后的二进制，`sites`、`manifest`、`report` 三种输出**逐字节一致**（差异行 0），
+  说明合并没有改变任何对外行为。`cargo xcheck manifest` 对动态文本探针：修复前 exit=0 且
+  写出 331 字节清单，修复后 exit=1、清单不落盘。
+- 新增单测：`gate_refuses_dynamic_text`、`gate_refuses_source_errors_but_keeps_reasons_apart`
+  （`源码写错` 与 `契约外语法` 分别归类）、`gate_passes_clean_schema_and_dedupes`。
+- 语料仓基线随语料前进：`matrixhub.go` 等多处 `@filter` 行号 +1（维护者提交
+  `d745f701c`），当前 `manifest` 24 943 字节 / `dcd9a6b0…3670`；与第三、四轮的
+  24 874 字节 / `0884025d…b8d6` 的差异**来自语料改动，不是代码**。
 - **`unique()` 改造的等价性证据**：新增单测把 3000 站点（250 种文本、路径与行号交错重复）
   的哈希去重结果与改造前的 `O(n²)` 参考实现逐字段比对；语料仓 `sites` 输出与上一轮基线
   逐行一致（133 站点 / 96 唯一文本），`manifest` 输出 24874 字节 SHA-256 与改造前

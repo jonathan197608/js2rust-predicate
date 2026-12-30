@@ -26,7 +26,10 @@ pub const SEP: char = '\u{1e}';
 pub const PARSER: &str = "async-graphql-parser-7.2.1";
 
 /// 清单正文（不含首行元数据）：`<js>␞<site>␞<sha>␞` 三元组，末尾带分隔符。
-pub fn manifest_body(unique: &[Site]) -> String {
+///
+/// 私有：正文单写出去就是个坏清单——消费方先 `split_once('\n')` 扔首行，再按三元组切，
+/// 缺首行的文件会被当成「正文为空」，所有谓词一起静默消失。对外只给 [`manifest_text`]。
+fn manifest_body(unique: &[Site]) -> String {
     let mut body = String::new();
     for site in unique {
         body.push_str(&site.js);
@@ -60,6 +63,110 @@ pub fn manifest_text(unique: &[Site]) -> String {
     )
 }
 
+/// 站点里仍是运行期拼串的（`${}` / `%s` / 裸 `$var`）。
+pub fn dynamic_sites(scan: &Scan) -> Vec<&Site> {
+    scan.sites
+        .iter()
+        .filter(|site| site.dynamic().is_some())
+        .collect()
+}
+
+/// 一条编译不通过的唯一文本：位置、归类（契约外 / 源码写错）、原始错误。
+#[derive(Debug)]
+pub struct Refusal<'a> {
+    /// 代表站点（`路径:行`）。
+    pub site: &'a Site,
+    /// 「契约外语法」或「源码写错」。
+    pub hint: &'static str,
+    /// 编译器的原始错误文本。
+    pub error: String,
+}
+
+/// 编译不通过的唯一文本：`Unsupported` 归「契约外语法」，其余归「源码写错」。
+///
+/// 两类**都算失败**：`Unsupported` 要改写谓词或等上游扩容，`Syntax`/`Limit`/`Type`
+/// 直接改 `@filter` 里的 js。只拦前者等于放一条运行期必然编不过的文本进清单。
+pub fn compile_refusals(unique: &[Site]) -> Vec<Refusal<'_>> {
+    unique
+        .iter()
+        .filter_map(|site| match js2rust_predicate::compile(&site.js) {
+            Ok(_) => None,
+            Err(err) => Some(Refusal {
+                site,
+                hint: if err.kind() == ErrorKind::Unsupported {
+                    "契约外语法"
+                } else {
+                    "源码写错"
+                },
+                error: err.to_string(),
+            }),
+        })
+        .collect()
+}
+
+/// 生成清单前的统一门：解析失败 / 动态文本 / 编译不通过，任一命中即 `Err`（原因带位置）。
+///
+/// `report`、`build::Options::run`、`cargo xcheck manifest` 三条路径共用这一处判断。
+/// 分开写的时候 `manifest` 子命令漏掉了「动态文本」与「编译」两项：`report` 判红、
+/// `build.rs` 拒写，而命令行**照样把一条运行期永远拼不出来的谓词写进清单**，
+/// 消费方影子列从此恒为「不可用」——门禁越弱的地方恰恰是造产物的那一处。
+///
+/// `Ok` 返回去重后的站点（`manifest_text` 的输入）。
+pub fn gate(scan: &Scan, compile_check: bool) -> Result<Vec<Site>, String> {
+    if !scan.failures.is_empty() {
+        let mut detail = String::new();
+        for failure in &scan.failures {
+            detail.push_str(&format!(
+                "  {}:{} {}\n",
+                failure.path, failure.line, failure.reason
+            ));
+        }
+        return Err(format!(
+            "{} 个站点的 `js` 文本解析失败（先修源码，禁止绕过）：\n{detail}",
+            scan.failures.len()
+        ));
+    }
+
+    let dynamic = dynamic_sites(scan);
+    if !dynamic.is_empty() {
+        let mut detail = String::new();
+        for site in dynamic.iter().take(10) {
+            detail.push_str(&format!(
+                "  {} 含 {}\n",
+                site.location(),
+                site.dynamic().unwrap_or("?")
+            ));
+        }
+        return Err(format!(
+            "{} 个站点仍是动态文本（运行期拼接的谓词不能进清单，值应走 `params`）：\n{detail}",
+            dynamic.len()
+        ));
+    }
+
+    let unique = scan.unique();
+    if compile_check {
+        let refused = compile_refusals(&unique);
+        if !refused.is_empty() {
+            let mut detail = String::new();
+            for refusal in &refused {
+                detail.push_str(&format!(
+                    "  {}：{}  {}\n",
+                    refusal.hint,
+                    refusal.site.location(),
+                    refusal.error
+                ));
+            }
+            return Err(format!(
+                "{} 条唯一文本编译不通过（`契约外语法` 改写成受支持的写法，或等上游扩容后\
+                 升级版本；`源码写错` 直接改 @filter 里的 js）：\n{}",
+                refused.len(),
+                detail
+            ));
+        }
+    }
+    Ok(unique)
+}
+
 /// 门禁：任一检查不通过返回 `false`（调用方据此设置退出码）。
 ///
 /// `manifest` 为 `None` 时跳过「清单」项并打 `[SKIP]`：清单改由 build.rs 生成后，
@@ -82,11 +189,7 @@ pub fn report_excluding(root: &Path, manifest: Option<&Path>, excludes: &[String
         format!("{} 个站点解析失败", scan.failures.len())
     });
 
-    let dynamic: Vec<&Site> = scan
-        .sites
-        .iter()
-        .filter(|s| s.dynamic().is_some())
-        .collect();
+    let dynamic = dynamic_sites(&scan);
     ok &= check("动态文本", dynamic.is_empty(), || {
         for site in dynamic.iter().take(10) {
             let form = site.dynamic().unwrap_or("?");
@@ -101,24 +204,19 @@ pub fn report_excluding(root: &Path, manifest: Option<&Path>, excludes: &[String
         unique.len()
     );
 
-    // 两类错误的处置不同，但**都必须失败**：`Unsupported` 是契约外的语法（这条 js 要么
-    // 改写成受支持的写法，要么等上游扩容后升级版本），`Syntax`/`Limit`/`Type` 是
-    // `@filter` 里的 js 自己写错。只拦前者等于放一条运行期必然编不过、永远求不出值的
-    // 文本进清单——门禁盖章通过，影子列恒为「不可用」。
-    let mut refused: Vec<(&Site, String)> = Vec::new();
-    for site in &unique {
-        if let Err(err) = js2rust_predicate::compile(&site.js) {
-            let hint = if err.kind() == ErrorKind::Unsupported {
-                "契约外语法"
-            } else {
-                "源码写错"
-            };
-            refused.push((site, format!("[{hint}] {err}")));
-        }
-    }
+    // 与 `gate` 同一批判断：`Unsupported` 是契约外的语法（这条 js 要么改写成受支持的
+    // 写法，要么等上游扩容后升级版本），`Syntax`/`Limit`/`Type` 是 `@filter` 里的 js
+    // 自己写错。只拦前者等于放一条运行期必然编不过的文本进清单——门禁盖章通过，
+    // 影子列恒为「不可用」。
+    let refused = compile_refusals(&unique);
     ok &= check("编译", refused.is_empty(), || {
-        for (site, err) in refused.iter().take(20) {
-            eprintln!("  {}  {err}", site.location());
+        for refusal in refused.iter().take(20) {
+            eprintln!(
+                "  {}  [{}] {}",
+                refusal.site.location(),
+                refusal.hint,
+                refusal.error
+            );
         }
         format!("{}/{} 条编译不通过", refused.len(), unique.len())
     });
@@ -202,5 +300,55 @@ mod tests {
             head.ends_with(&sha256::hex(b"")),
             "空正文摘要应为空串 sha：{head}"
         );
+    }
+
+    /// 建一个临时目录，写一份 `q.graphql`，扫出来交给门。
+    fn gate_on(name: &str, schema: &str) -> (Result<Vec<Site>, String>, Scan) {
+        let dir =
+            std::env::temp_dir().join(format!("xcheck-core-gate-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("建临时目录");
+        fs::write(dir.join("q.graphql"), schema).expect("写 schema");
+        let scan = scan::scan(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        (gate(&scan, true), scan)
+    }
+
+    #[test]
+    fn gate_refuses_dynamic_text() {
+        // `cargo xcheck manifest` 此前只查解析失败，这条路径等于放行
+        let (result, scan) = gate_on(
+            "dyn",
+            "type Q {\n  a: Int @filter(js: \"item.code === '${code}'\")\n}\n",
+        );
+        assert_eq!(scan.sites.len(), 1, "解析本身是成功的：{:?}", scan.failures);
+        let err = result.expect_err("动态文本必须被门拦住");
+        assert!(err.contains("动态文本"), "{err}");
+        assert!(err.contains("q.graphql:2"), "原因要带位置：{err}");
+    }
+
+    #[test]
+    fn gate_refuses_source_errors_but_keeps_reasons_apart() {
+        let (result, _) = gate_on("syn", "type Q {\n  a: Int @filter(js: \"item.a ===\")\n}\n");
+        let err = result.expect_err("源码写错必须被门拦住");
+        assert!(err.contains("源码写错"), "{err}");
+        let (result, _) = gate_on(
+            "unsup",
+            "type Q {\n  a: Int @filter(js: \"item.a ** 2 === 1\")\n}\n",
+        );
+        let err = result.expect_err("契约外语法必须被门拦住");
+        assert!(err.contains("契约外语法"), "{err}");
+    }
+
+    #[test]
+    fn gate_passes_clean_schema_and_dedupes() {
+        let (result, scan) = gate_on(
+            "ok",
+            "type Q {\n  a: Int @filter(js: \"item.a === 1\")\n  b: Int @filter(js: \"item.a === 1\")\n}\n",
+        );
+        let unique = result.expect("干净 schema 必须过门");
+        assert_eq!(scan.sites.len(), 2, "两个站点");
+        assert_eq!(unique.len(), 1, "同一文本去重成一条");
+        assert_eq!(unique[0].js, "item.a === 1");
     }
 }

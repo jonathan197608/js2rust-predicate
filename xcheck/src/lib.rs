@@ -4,5 +4,6 @@
 //! 本 crate 里不出现第二份扫描代码。
 
 pub use xcheck_core::{
-    PARSER, SEP, Scan, Site, manifest_body, manifest_text, report, report_excluding, scan, version,
+    PARSER, Refusal, SEP, Scan, Site, compile_refusals, dynamic_sites, gate, manifest_text, report,
+    report_excluding, scan, version,
 };
