@@ -22,7 +22,12 @@
   此前只在 `err.kind() == Unsupported` 时失败，`Syntax`/`Limit` 被静默放过——
   `@filter(js: "item.a ===")` 这类源码写错的站点会带着「门禁通过」进清单，运行期恒编不过，
   影子列永远是「不可用」。现在**任何编译错误都失败**，文案按类别分开：`Unsupported`
-  → 上游待补语法；`Syntax`/`Limit`/`Type` → 改 `@filter` 里的 js。
+  → 契约外语法（改写谓词，或等上游扩容后升级版本）；`Syntax`/`Limit`/`Type` → 改
+  `@filter` 里的 js。
+- **契约外语法的 `kind` 归位（第二轮审阅）**：位运算 `&`/`|`、幂运算 `**`、展开/剩余
+  `...`、一元 `+`、`.some(x => …)` 之外的箭头函数、逗号运算符，此前都落成 `Syntax`——
+  门禁据此打印「源码写错」，把用户引去改一条本来就改不好的 js。现在一律 `Unsupported`，
+  提示「契约外语法」，并点名是哪一种写法。
 - **`build.rs` 生成清单前先拦动态文本**：`build::Options::run` 此前只做编译校验，
   与 `report` 的「动态文本」项不对齐，本地 `cargo build` 会把运行期拼出来的文本静默写进
   `OUT_DIR`。现在与 `report` 同一条判断，命中即 `Err` 且不落盘。
@@ -45,9 +50,19 @@
   完全一致**，解析、动态文本、编译三项门禁全绿——收紧都是「该拦的才拦」，没有改变既有
   消费方的清单文本（头行 `crate=` 随版本号换代属预期）。
 - 新增单测：注释区间（行尾/块注释/行首 `#`/字符串内 `//`）、`$` 字面量、`unique()` 同源、
-  非 UTF-8 失败、`build::run` 的动态文本与 `Syntax` 两条失败路径。
+  非 UTF-8 失败、`build::run` 的动态文本与 `Syntax` 两条失败路径、契约外语法的 `kind`
+  （`tests/error_kinds.rs`）、`sha256` 补齐进位边界。
+- **`sha256` 补齐边界对拍**：55/56/57/63/64/65/119–121/127–129/1000 共 15 个长度与
+  Python `hashlib` 逐条一致——`rest.len() + 9 > 64` 这条进位分支此前只有标准向量覆盖，
+  而标准向量恰好绕开它。
+- **600 条随机谓词与 node 逐条比布尔**：真实差异 0；仅 2 条「数组/对象参与 `==`、
+  关系比较、数组方法身份比较」按契约在**求值期**报 `Unsupported`（红得可见，不会静默出错）。
+  语法支持面同时被摸清：`Math` 只有 `floor`，`String()`/`Number()`/`Boolean()`/`parseFloat`、
+  `trim`/`slice`/`split`/`replace`/大小写/`charAt`/`lastIndexOf` 等都在契约外。
+- **深度限制实测**：31 层通过、32 层 `Limit`；`(` 嵌套 100 万层也在解析期被截断，不存在
+  爆栈路径。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --exclude audit -D warnings`、
-  `cargo test --workspace --exclude audit`（255 个测试）全绿。
+  `cargo test --workspace --exclude audit`（259 个测试）全绿。
 
 ## [0.1.23] - 2026-12-21
 

@@ -124,4 +124,77 @@ mod tests {
             "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
         );
     }
+
+    /// 补齐进位边界逐条对拍 Python `hashlib`：`rest.len() + 9 > 64` 这条分支只在
+    /// 55–63 与 119–127 命中，标准向量（56 字节那句是 56 的整块、1000 字节是余 40）
+    /// 都绕开了它。输入是同一字节模式 `(i*37+11) & 0xFF`，期望值由 `hashlib.sha256` 生成。
+    #[test]
+    fn padding_boundaries_match_hashlib() {
+        let cases: [(usize, &str); 15] = [
+            (
+                0,
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                1,
+                "e7cf46a078fed4fafd0b5e3aff144802b853f8ae459a4f0c14add3314b7cc3a6",
+            ),
+            (
+                55,
+                "2900465fcb533e05a158fd2b3be0e5e3b03740d83060aa3580e0d98a96bf2384",
+            ),
+            (
+                56,
+                "31454ff48ef36af2f08fd511bdc37d9d5855ac23e992e5ff5445cb6b7674a674",
+            ),
+            (
+                57,
+                "bcc0a5d3791b985b7550e04ca660a6c63a589ba1edd2283c8e110e5b515df124",
+            ),
+            (
+                63,
+                "5f6401b96532c36de4e65beec0409b69b1d181864c8009b7a04f43e5d56350d1",
+            ),
+            (
+                64,
+                "94eb5de4943613fd048dc93393ab06877405faa39c11f53e9386083339833e7e",
+            ),
+            (
+                65,
+                "fc518669b6eb4b4dd91827ecacef86689c725bd5bab888fd3b26dbb196eec954",
+            ),
+            (
+                119,
+                "b0dc41b1a384e2f1203f0351b38fbeaafceef577ce1191d5bfc25da39f721eae",
+            ),
+            (
+                120,
+                "5df24dd802ac26132ce608dcb5f09841eef039ee0f152acf98d26d17fe4e88e6",
+            ),
+            (
+                121,
+                "5ed5a129bb49444fe2585d785920135a02f64350edf57c5f3ce7605b86f39039",
+            ),
+            (
+                127,
+                "0fe729ff19257bd6fec853acc2ea355f6b34b58e6c0f684c3e188fcdfcd9baae",
+            ),
+            (
+                128,
+                "0aedd4856f8eba0963627336ad5144a9a7dbe12498e6066f0165fc97d8ddee4c",
+            ),
+            (
+                129,
+                "4f1757ae4bffbae86d775b831765b75af154d52f7deaa46dd378051a2d3ad57f",
+            ),
+            (
+                1000,
+                "57799de80e3dd6e2ac4d40c41a150d1662f7f87d0d994776a2fdc37c39b0ea4e",
+            ),
+        ];
+        for (len, want) in cases {
+            let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            assert_eq!(hex(&data), want, "len={len}");
+        }
+    }
 }

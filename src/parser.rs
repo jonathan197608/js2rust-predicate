@@ -153,8 +153,15 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), Tok::Semi) {
             self.bump();
         }
-        if !matches!(self.peek(), Tok::Eof) {
-            return Err(self.syntax("表达式之后出现多余记号"));
+        // 语句级的多余记号分两类：`=>`、逗号是 JS 语法但契约外，报 Unsupported；
+        // 其余（两个表达式挨着、括号没配平等）才是真的写错了。
+        match self.peek() {
+            Tok::Eof => {}
+            Tok::Arrow => {
+                return Err(self.unsupported("箭头函数只支持 `.some(x => expr)` 里的形态"));
+            }
+            Tok::Comma => return Err(self.unsupported("逗号运算符不支持")),
+            _ => return Err(self.syntax("表达式之后出现多余记号")),
         }
         Ok(Program {
             steps,
@@ -650,6 +657,10 @@ impl<'a> Parser<'a> {
             Tok::LParen => {
                 self.bump();
                 let inner = self.expr()?;
+                // `(a, b)` 是逗号运算符：契约外，不是括号没闭合
+                if matches!(self.peek(), Tok::Comma) {
+                    return Err(self.unsupported("逗号运算符不支持"));
+                }
                 if !matches!(self.peek(), Tok::RParen) {
                     return Err(self.syntax("括号未闭合"));
                 }
@@ -664,6 +675,13 @@ impl<'a> Parser<'a> {
             }
             Tok::LBrace => Err(self.unsupported("对象字面量")),
             Tok::Op(Op::Slash) => Err(self.unsupported("正则字面量 / 除法")),
+            // 同一次门禁里最容易出现的三种「JS 合法、契约外」形态，逐个点名：
+            // 一元 `+`（ToNumber）、箭头函数、逗号运算符。
+            Tok::Op(Op::Plus) => {
+                Err(self.unsupported("一元 `+` 不支持（需要 ToNumber 时用 `Number` 之外的写法）"))
+            }
+            Tok::Arrow => Err(self.unsupported("箭头函数只支持 `.some(x => expr)` 里的形态")),
+            Tok::Comma => Err(self.unsupported("逗号运算符不支持")),
             Tok::Ident(name) => self.ident(name),
             _ => Err(self.syntax("意外的记号")),
         }

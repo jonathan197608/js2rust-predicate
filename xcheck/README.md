@@ -79,9 +79,11 @@ the job; do not use `continue-on-error`.
    belong in `params`). A `$` inside a string literal is left alone: `item.code === '$100'` is
    static text, not a placeholder.
 4. **Compile**: every unique text goes through `js2rust_predicate::compile()`; **any** error
-   fails, tagged with the site and offset. `Unsupported` means the predicate compiler does not
-   support that syntax yet (fix it upstream and release); `Syntax`/`Limit`/`Type` mean the
-   `@filter` js itself is wrong (fix the source).
+   fails, tagged with the site and offset and split by kind. `Unsupported` = the syntax is
+   outside the predicate contract (bitwise ops, `**`, spread, `? :`, arrow functions outside
+   `.some(x => …)`, most string/Math methods, built-ins other than `parseInt`/`Math.floor`):
+   rewrite the predicate, or upgrade once upstream widens the contract. `Syntax`/`Limit`/`Type`
+   = the `@filter` js itself is wrong, so fix the source.
 5. **Manifest drift** (only with `--manifest`): the freshly rendered content is compared
    byte by byte with that file and the first differing byte is reported. The repository no
    longer carries a manifest, so this item is for archived copies.

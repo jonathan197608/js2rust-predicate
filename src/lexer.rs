@@ -118,6 +118,26 @@ impl<'a> Lexer<'a> {
                 });
                 continue;
             }
+            // `**` 与 `...` 是 JS 里有名有姓的语法，本 crate 不支持。若交给单字符表
+            // 拆成两个 `*` / 三个 `.`，下游只会报「意外的记号」（Syntax），门禁就会
+            // 把「契约外语法」说成「源码写错」，指错方向。
+            if self.peek_byte() == Some(b'*') && self.peek_at(1) == Some(b'*') {
+                return Err(Self::err(
+                    ErrorKind::Unsupported,
+                    offset,
+                    "幂运算 `**` 不支持",
+                ));
+            }
+            if self.peek_byte() == Some(b'.')
+                && self.peek_at(1) == Some(b'.')
+                && self.peek_at(2) == Some(b'.')
+            {
+                return Err(Self::err(
+                    ErrorKind::Unsupported,
+                    offset,
+                    "展开/剩余语法 `...` 不支持",
+                ));
+            }
             let tok = self.next_tok()?;
             out.push(Token {
                 tok,
@@ -300,15 +320,18 @@ impl<'a> Lexer<'a> {
 
     /// `&&` / `||`: only the doubled form is a legal operator; a single character is a
     /// bitwise operator and is rejected.
+    ///
+    /// 位运算是契约外语法（不是用户写错），所以报 `Unsupported` 而不是 `Syntax`：
+    /// 门禁按 kind 给修法提示，`Syntax` 会把人引到「改 js 里的错字」这条死路上。
     fn logical_family(&mut self, b: u8, start: usize) -> Result<Tok<'a>, Error> {
         if self.peek_at(1) == Some(b) {
             self.pos += 2;
             return Ok(Tok::Op(if b == b'&' { Op::AndAnd } else { Op::OrOr }));
         }
         Err(Self::err(
-            ErrorKind::Syntax,
+            ErrorKind::Unsupported,
             start,
-            &format!("位运算 `{}` 不支持", b as char),
+            &format!("位运算 `{}` 不在支持范围（只有 `&&` / `||`）", b as char),
         ))
     }
 

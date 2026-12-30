@@ -195,12 +195,12 @@ impl Options {
 
         let unique = scanned.unique();
         if self.compile_check {
-            // 两类错误都要失败：`Unsupported` 是上游待补语法，其余是 js 自己写错。
+            // 两类错误都要失败：`Unsupported` 是契约外语法，其余是 js 自己写错。
             let mut refused = Vec::new();
             for site in &unique {
                 if let Err(err) = js2rust_predicate::compile(&site.js) {
                     let hint = if err.kind() == ErrorKind::Unsupported {
-                        "上游待补语法"
+                        "契约外语法"
                     } else {
                         "源码写错"
                     };
@@ -209,8 +209,8 @@ impl Options {
             }
             if !refused.is_empty() {
                 return Err(format!(
-                    "{} 条唯一文本编译不通过（`Unsupported` 先在上游补齐语法并发版；\
-                     `Syntax`/`Limit` 先改 @filter 里的 js）：\n{}",
+                    "{} 条唯一文本编译不通过（`契约外语法` 改写成受支持的写法，或等上游扩容后\
+                     升级版本；`源码写错` 直接改 @filter 里的 js）：\n{}",
                     refused.len(),
                     refused.join("\n")
                 ));

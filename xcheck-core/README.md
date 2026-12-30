@@ -46,7 +46,7 @@ fn main() {
 | `root` | nearest `[workspace]` root | found by walking up from `CARGO_MANIFEST_DIR`; never a hard-coded `..` |
 | `out` | `$OUT_DIR/filter_manifest.txt` | a relative path is resolved against `OUT_DIR` |
 | `exclude` | none | extra directory names or relative paths to skip; repeatable, added to the built-in `SKIP_DIRS` |
-| `compile_check` | `true` | trial-compile every unique text before writing; **any** compile error fails the build (`Unsupported` = syntax the predicate compiler does not support yet, `Syntax`/`Limit` = the `@filter` js itself is wrong) |
+| `compile_check` | `true` | trial-compile every unique text before writing; **any** compile error fails the build (`Unsupported` = syntax outside the predicate contract, so rewrite the predicate or wait until upstream widens the contract; `Syntax`/`Limit` = the `@filter` js itself is wrong) |
 | `sha_env` | `FILTER_MANIFEST_SHA256` | name of the fingerprint variable; `None` disables it |
 
 ## What it does at build time
