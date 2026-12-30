@@ -28,7 +28,10 @@ pub struct Site {
     pub line: usize,
     /// 运行期会拿到的 js 文本。
     pub js: String,
-    /// 源码片段（`@filter(` 到配对的 `)`）的 sha256。
+    /// 源码片段（`@filter(` 到配对的 `)`）的 sha256，**行尾已归一成 `\n`**。
+    ///
+    /// 归一是为了跨平台稳定：同一份内容在 CRLF / LF 检出下必须得到同一个值，
+    /// 否则 Windows 开发机与 Linux CI 生成的清单字节不同。
     pub sha: String,
 }
 
@@ -298,7 +301,7 @@ fn scan_file(root: &Path, path: &Path, out: &mut Scan) {
                 path: rel.clone(),
                 line,
                 js,
-                sha: sha256::hex(snippet.as_bytes()),
+                sha: sha256::hex(normalized_line_endings(snippet).as_bytes()),
             }),
             Ok(None) => {}
             Err(reason) => out.failures.push(Failure {
@@ -313,6 +316,21 @@ fn scan_file(root: &Path, path: &Path, out: &mut Scan) {
 fn line_at(text: &str, index: usize) -> Option<usize> {
     text.is_char_boundary(index)
         .then(|| text[..index].bytes().filter(|b| *b == b'\n').count() + 1)
+}
+
+/// 算片段指纹前把行尾归一成 `\n`。
+///
+/// `SHA` 取的是源码片段，而片段里有换行：同一份内容在 CRLF 与 LF 两种检出下
+/// （Windows 开发机 `core.autocrlf=true`、Linux CI 默认）算出的 sha 不同，清单正文
+/// 与首行指纹跟着不同——`report --manifest` 会假红，消费方拿 `FILTER_MANIFEST_SHA256`
+/// 当缓存键也会跨平台失效。`js` 文本本来就被解析器按行尾归一过（CRLF 与 LF 解出同一段
+/// 文本），指纹没理由不归一。
+fn normalized_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }
 
 /// `@filter(...)` 的参数里是否有顶层 `js:` 形参。
@@ -763,6 +781,40 @@ mod tests {
         let block = "/*\n示例：\n@filter(js: \"/x/.test(a)\")\n*/\n";
         let r = comment_ranges(block);
         assert!(in_comment(&r, block.find("@filter").expect("含 @filter")));
+    }
+
+    #[test]
+    fn sha_is_stable_across_line_endings() {
+        // 同一份内容在 CRLF / LF 检出下必须解出同一段 js、算出同一个 sha：
+        // 否则 Windows 开发机与 Linux CI 生成的清单字节不同，`report --manifest` 假红，
+        // 消费方拿 FILTER_MANIFEST_SHA256 做缓存键也会跨平台失效
+        let snippet_lf = "@filter(js: \"\"\"\n    var x = item.a\n    !!(x === 1)\n  \"\"\")";
+        let snippet_crlf = snippet_lf.replace('\n', "\r\n");
+        let a = one(snippet_lf).expect("LF 能解析");
+        let b = one(&snippet_crlf).expect("CRLF 能解析");
+        assert_eq!(a, b, "js 文本必须相同");
+        assert_eq!(a, "var x = item.a\n!!(x === 1)", "{a:?}");
+
+        let lf = "type Q {\n  a: Int @filter(js: \"\"\"\n    var x = item.a\n    !!(x === 1)\n  \"\"\")\n}\n";
+        let crlf = lf.replace('\n', "\r\n");
+        let dir = std::env::temp_dir().join(format!("xcheck-core-crlf-{}", std::process::id()));
+        let run = |body: &str| {
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("建目录");
+            fs::write(dir.join("q.graphql"), body).expect("写文件");
+            let scan = scan(&dir);
+            assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+            scan.sites[0].clone()
+        };
+        let s_lf = run(lf);
+        let s_crlf = run(crlf.as_str());
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(s_lf.js, s_crlf.js, "js 相同");
+        assert_eq!(s_lf.sha, s_crlf.sha, "sha 必须与行尾无关");
+
+        let manifest_lf = crate::manifest_text(&[s_lf]);
+        let manifest_crlf = crate::manifest_text(&[s_crlf]);
+        assert_eq!(manifest_lf, manifest_crlf, "整份清单也要一致");
     }
 
     #[test]
