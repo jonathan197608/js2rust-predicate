@@ -48,14 +48,19 @@ Any one of these avoids it:
 
 | Command | What it does | Exit code |
 | --- | --- | --- |
-| `cargo xcheck sites [--root <dir>] [--exclude <dir>]...` | lists every site (location, static/dynamic, character count) plus the deduplicated count | 1 if any site fails to parse |
-| `cargo xcheck manifest [--root <dir>] [--out <file>]` | regenerates the manifest; `--out` defaults to `<root>/target/filter_manifest.txt` | 1 if any site fails to parse (nothing is written) |
+| `cargo xcheck sites [--root <dir>] [--exclude <dir>]...` | lists every site (location, static/dynamic, character count) plus the deduplicated count | 1 if any site fails to parse, or if `--root` is not a readable directory |
+| `cargo xcheck manifest [--root <dir>] [--out <file>]` | regenerates the manifest; `--out` defaults to `<root>/target/filter_manifest.txt` | 1 if any gate fails (nothing is written) |
 | `cargo xcheck report [--manifest <file>] [--root <dir>]` | the gates: parse, dynamic text, compile (plus manifest drift when `--manifest` is given) | 1 if any gate fails |
 | `cargo xcheck version` / `--version` | prints its own version and the linked `js2rust-predicate` version | 0 |
 
-`--root` defaults to the current directory. `--exclude` is repeatable and is meant for vendored
-tool directories; the built-in skips are `.git`, `target`, `vendor`, `node_modules`, `dist` and
-`build`.
+Each subcommand accepts only the options listed for it: `sites` does not take `--out`, `report`
+does not take `--out` (it never writes), `manifest` does not take `--manifest`. Anything else
+exits 2 with the usage line. Both `--root <dir>` and `--root=<dir>` are accepted.
+
+`--root` defaults to the current directory. A `--root` that does not exist, or points at a file,
+is a failure rather than an empty pass: a mistyped path scans zero sites, and every gate would
+otherwise report OK. `--exclude` is repeatable and is meant for vendored tool directories; the
+built-in skips are `.git`, `target`, `vendor`, `node_modules`, `dist` and `build`.
 
 **The manifest is written under `target/`, never into the source tree.** It is a build
 artifact: consumers have `xcheck_core::build::emit()` write it into `OUT_DIR` from `build.rs`,

@@ -24,65 +24,96 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("xcheck") {
         args.remove(0);
     }
+    match &args[..] {
+        [] => {
+            usage();
+            return ExitCode::from(2);
+        }
+        [first, ..] if matches!(first.as_str(), "--help" | "-h" | "help") => {
+            usage();
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     if matches!(
         args.first().map(String::as_str),
         Some("--version" | "-V" | "version")
     ) {
+        if let Some(extra) = args.get(1) {
+            // 版本查询不该悄悄吃掉后面写错的参数：那样「--root 打错」会被当成成功
+            eprintln!("version 不接受参数，多出 {extra}");
+            return ExitCode::from(2);
+        }
         println!("{}", cargo_xcheck::version());
         return ExitCode::SUCCESS;
     }
-    let Some(command) = args.first().cloned() else {
-        usage();
-        return ExitCode::from(2);
-    };
+    let command = args.first().cloned().unwrap_or_default();
     let rest = &args[1..];
+
+    // 每个子命令只认文档里写的那几个选项：此前 `--out` / `--manifest` 对所有子命令
+    // 都收，`sites --out x` 静默丢掉（不写文件、退出码 0），`report --out x` 则被当成
+    // 「基线清单路径」——名字写着 out、行为是 in，打错的人看不出问题。
+    let allowed: &[&str] = match command.as_str() {
+        "sites" => &["--root", "--exclude"],
+        "manifest" => &["--root", "--out", "--exclude"],
+        "report" => &["--root", "--manifest", "--exclude"],
+        other => {
+            eprintln!("未知子命令 {other}");
+            usage();
+            return ExitCode::from(2);
+        }
+    };
 
     let mut root = PathBuf::from(".");
     let mut target: Option<PathBuf> = None;
     let mut excludes: Vec<String> = Vec::new();
     let mut it = rest.iter();
-    while let Some(flag) = it.next() {
-        let value = match it.next() {
-            Some(v) => v.clone(),
-            None => {
-                eprintln!("{flag} 缺少取值");
-                return ExitCode::from(2);
-            }
+    while let Some(token) = it.next() {
+        // `--root <dir>` 与 `--root=<dir>` 都收；后者此前会报「缺少取值」，把「写法不支持」
+        // 说成「你没给值」，照着改也改不对
+        let (flag, value) = match token.split_once('=') {
+            Some((flag, value)) => (flag.to_string(), value.to_string()),
+            None => match it.next() {
+                Some(value) => (token.clone(), value.clone()),
+                None => {
+                    eprintln!("{token} 缺少取值");
+                    return ExitCode::from(2);
+                }
+            },
         };
+        if !allowed.contains(&flag.as_str()) {
+            eprintln!("{command} 不接受 {flag}（可用：{}）", allowed.join(" "));
+            usage();
+            return ExitCode::from(2);
+        }
         match flag.as_str() {
             "--root" => root = PathBuf::from(value),
             "--out" | "--manifest" => target = Some(PathBuf::from(value)),
-            "--exclude" => excludes.push(value),
-            other => {
-                eprintln!("未知参数 {other}");
-                usage();
-                return ExitCode::from(2);
-            }
+            _ => excludes.push(value),
         }
     }
 
     match command.as_str() {
         "sites" => sites(&root, &excludes),
         "manifest" => manifest(&root, target, &excludes),
-        "report" => {
+        _ => {
             if cargo_xcheck::report_excluding(&root, target.as_deref(), &excludes) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)
             }
         }
-        other => {
-            eprintln!("未知子命令 {other}");
-            usage();
-            ExitCode::from(2)
-        }
     }
 }
 
 fn usage() {
     eprintln!(
-        "用法：cargo xcheck <sites|manifest|report|version> \
-         [--root <dir>] [--out|--manifest <file>] [--exclude <dir>]..."
+        "用法：cargo xcheck <子命令> [选项]\n\
+         \x20 sites    [--root <dir>] [--exclude <dir>]...                        站点清单\n\
+         \x20 manifest [--root <dir>] [--out <file>] [--exclude <dir>]...         生成清单\n\
+         \x20 report   [--root <dir>] [--manifest <file>] [--exclude <dir>]...    门禁\n\
+         \x20 version                                                            版本\n\
+         选项写成 `--root <dir>` 或 `--root=<dir>` 均可。"
     );
 }
 
