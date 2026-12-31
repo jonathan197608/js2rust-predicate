@@ -4,7 +4,27 @@
 
 ## [Unreleased]
 
-暂无。
+### Fixed（0.1.24 的兼容性回归）
+
+- **`manifest_body` 收回私有，毁了 0.1.x 的兼容承诺**：`cargo-xcheck` 0.1.22 与 0.1.23 的
+  `lib.rs` 都 `pub use xcheck_core::manifest_body`，而它们对 `xcheck-core` 的依赖写的是
+  `"0.1"`。0.1.24 把它改成私有之后，**不带 `--locked` 的默认安装路径**直接解析到 0.1.24 的
+  core 并 `E0603` 失败：
+
+  ```text
+  error[E0603]: function `manifest_body` is private
+    --> cargo-xcheck-0.1.23/src/lib.rs:7:30
+  ```
+
+  `--locked`（或包内 `Cargo.lock`）把 core 锁在 0.1.23 才躲过，所以发布时的安装验证没能
+  发现。现已把 `manifest_body` 恢复为 `pub`（`#[doc(hidden)]`，不进 rustdoc），并新增
+  `xcheck-core/tests/api_compat.rs`：从**外部**逐一引用 0.1.22/0.1.23 re-export 的九个符号
+  （`SEP`/`PARSER`/`scan` 模块/`Scan`/`Site`/`manifest_body`/`manifest_text`/`report`/
+  `report_excluding`/`version`），任何一项收回私有或改签名都会变成编译错误。
+
+- **待定版**：`xcheck-core → js2rust-predicate`、`cargo-xcheck → xcheck-core` 两处依赖仍写
+  `"0.1"`，是这次漂移的根因；定版时收紧为齐发版本的精确约束（`=0.1.25`），让「旧 CLI
+  配新 core」在新版本上不再可能出现。
 
 ## [0.1.24] - 2026-12-30
 

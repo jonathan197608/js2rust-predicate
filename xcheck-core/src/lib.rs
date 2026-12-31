@@ -27,9 +27,15 @@ pub const PARSER: &str = "async-graphql-parser-7.2.1";
 
 /// 清单正文（不含首行元数据）：`<js>␞<site>␞<sha>␞` 三元组，末尾带分隔符。
 ///
-/// 私有：正文单写出去就是个坏清单——消费方先 `split_once('\n')` 扔首行，再按三元组切，
-/// 缺首行的文件会被当成「正文为空」，所有谓词一起静默消失。对外只给 [`manifest_text`]。
-fn manifest_body(unique: &[Site]) -> String {
+/// 正文单写出去就是个坏清单——消费方先 `split_once('\n')` 扔首行，再按三元组切，
+/// 缺首行的文件会被当成「正文为空」，所有谓词一起静默消失。**新代码请用 [`manifest_text`]。**
+///
+/// 但这里**必须保持 `pub`**（用 `#[doc(hidden)]` 从文档里藏起来）：`cargo-xcheck` 0.1.22 与
+/// 0.1.23 的 `lib.rs` 都 re-export 了它，而它们对 `xcheck-core` 的依赖写的是 `"0.1"`。
+/// 一旦这里收回私有，`cargo install cargo-xcheck --version 0.1.23`（不带 `--locked`，默认行为）
+/// 会解析到新版 core 并直接 `E0603` 编译失败——0.1.x 内「只允许兼容性变更」的承诺随之作废。
+#[doc(hidden)]
+pub fn manifest_body(unique: &[Site]) -> String {
     let mut body = String::new();
     for site in unique {
         body.push_str(&site.js);
