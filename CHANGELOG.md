@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+暂无。
+
+## [0.1.25] - 2026-12-31
+
+> 修 0.1.24 引入的兼容性回归：`cargo-xcheck` 0.1.22 / 0.1.23 在不带 `--locked` 的默认安装路径上
+> 会解析到 0.1.24 的 core 而编译失败。行为、清单格式、谓词求值一律未变。
+
 ### Fixed（0.1.24 的兼容性回归）
 
 - **`manifest_body` 收回私有，毁了 0.1.x 的兼容承诺**：`cargo-xcheck` 0.1.22 与 0.1.23 的
@@ -22,9 +29,11 @@
   （`SEP`/`PARSER`/`scan` 模块/`Scan`/`Site`/`manifest_body`/`manifest_text`/`report`/
   `report_excluding`/`version`），任何一项收回私有或改签名都会变成编译错误。
 
-- **待定版**：`xcheck-core → js2rust-predicate`、`cargo-xcheck → xcheck-core` 两处依赖仍写
-  `"0.1"`，是这次漂移的根因；定版时收紧为齐发版本的精确约束（`=0.1.25`），让「旧 CLI
-  配新 core」在新版本上不再可能出现。
+- **锁步依赖收紧为精确版本**：`xcheck-core → js2rust-predicate`、`cargo-xcheck → xcheck-core`
+  从 `"0.1"` 改成 `=0.1.25`。这才是漂移的根因——旧写法允许旧 CLI 配上任意新的 0.1.x core。
+  已发布的 0.1.22 / 0.1.23 改不了，它们的兼容性只能靠「core 不收回已导出的符号」来守
+  （就是上面那条测试）；0.1.25 之后，同族三包只能成组解析，core 内部再怎么演进都不会波及
+  旧 CLI。
 
 ## [0.1.24] - 2026-12-30
 

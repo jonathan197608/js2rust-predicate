@@ -1,6 +1,6 @@
 [package]
 name = "xcheck-core"
-version = "0.1.24"
+version = "0.1.25"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
@@ -13,6 +13,6 @@ name = "xcheck_core"
 [dependencies]
 # 与消费方运行期锁同一版本：块字符串缩进、转义都在这里解，
 # 不手写 dedent，否则清单文本与运行期拿到的文本会差一个字节
-js2rust-predicate = { path = "..", version = "0.1" }
+js2rust-predicate = { path = "..", version = "=0.1.25" }
 async-graphql-parser = "=7.2.1"
 async-graphql-value = "=7.2.1"
